@@ -6,6 +6,7 @@ swift build -c release
 APP=Petalpal.app
 rm -rf $APP && mkdir -p $APP/Contents/MacOS
 cp .build/release/Petalpal $APP/Contents/MacOS/Petalpal
+mkdir -p $APP/Contents/Resources && cp scripts/setup-kokoro.sh scripts/kokoro_server.py $APP/Contents/Resources/
 cat > $APP/Contents/Info.plist <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

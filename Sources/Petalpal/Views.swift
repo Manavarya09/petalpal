@@ -136,8 +136,12 @@ struct PanelView: View {
                 Toggle("Live Assist", isOn: $app.liveAssist)
                 Toggle("Read Answers Aloud (Use Headphones)", isOn: $app.speakAnswers)
                 Menu("Voice") {
-                    Picker("Voice", selection: Binding(get: { voiceID.isEmpty ? (VoiceSettings.current?.identifier ?? "") : voiceID },
+                    Picker("Voice", selection: Binding(get: { _ = voiceID; return VoiceSettings.selectedID },
                                                        set: { voiceID = $0; app.voice.preview() })) {
+                        if Kokoro.installed {
+                            ForEach(Kokoro.voices, id: \.id) { Text("\($0.name) · Kokoro").tag("kokoro:\($0.id)") }
+                            Divider()
+                        }
                         ForEach(VoiceSettings.choices, id: \.identifier) { Text(VoiceSettings.label($0)).tag($0.identifier) }
                         Divider()
                         ForEach(VoiceSettings.fun, id: \.identifier) { Text(VoiceSettings.label($0)).tag($0.identifier) }
@@ -149,7 +153,11 @@ struct PanelView: View {
                     }
                     .pickerStyle(.inline)
                     Divider()
-                    Button("Download Better Voices…") {
+                    if !Kokoro.installed {
+                        Button(app.kokoroInstalling ? "Setting Up Kokoro…" : "Set Up Kokoro Voices (Free, ~200 MB)…", action: app.installKokoro)
+                            .disabled(app.kokoroInstalling)
+                    }
+                    Button("Download Apple Premium Voices…") {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Accessibility-Settings.extension")!)
                     }
                 }
