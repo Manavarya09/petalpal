@@ -94,9 +94,26 @@ final class AppState: ObservableObject {
     /// Live Assist: answers every question as soon as it's asked, newest answer shown large, optionally read aloud.
     @Published var liveAssist = false { didSet { if liveAssist && oldValue == false && !lines.isEmpty { suggest() } } }
     @Published var speakAnswers = UserDefaults.standard.bool(forKey: "speakAnswers") {
-        didSet { UserDefaults.standard.set(speakAnswers, forKey: "speakAnswers"); if !speakAnswers { speech.stopSpeaking(at: .immediate) } }
+        didSet { UserDefaults.standard.set(speakAnswers, forKey: "speakAnswers"); if !speakAnswers { speech.stop() } }
     }
-    private let speech = AVSpeechSynthesizer()
+    private let speech = Speaker()
+    @Published var kokoroInstalling = false
+
+    /// One-click setup of the free Kokoro voices (runs scripts/setup-kokoro.sh).
+    func installKokoro() {
+        guard !kokoroInstalling else { return }
+        kokoroInstalling = true
+        notice = "Setting up Kokoro voices (about 200 MB). This takes a minute…"
+        Task {
+            do {
+                try await Kokoro.install()
+                UserDefaults.standard.set("kokoro:af_heart", forKey: "voiceID")
+                notice = "Kokoro is ready. Petal now talks with the Heart voice. Change it in … → Voice."
+                voice.preview()
+            } catch { notice = error.localizedDescription }
+            kokoroInstalling = false
+        }
+    }
     /// This meeting's folder in ~/Documents/Petalpal: transcript.md, screenshots/, recording.mov
     @Published var meetingDir: URL?
     private var recorder: MeetingRecorder?
@@ -344,8 +361,8 @@ final class AppState: ObservableObject {
         c.say = say; c.points = points; c.pending = pending
         if let i { cards[i] = c } else { withAnimation(.snappy) { cards.insert(c, at: 0) } }
         if !pending && kind == "answer" && liveAssist && speakAnswers {
-            speech.stopSpeaking(at: .immediate)
-            speech.speak(VoiceSettings.utterance(say))
+            speech.stop()
+            speech.speak(say)
         }
     }
 

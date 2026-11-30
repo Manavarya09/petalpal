@@ -4,7 +4,7 @@ import AVFoundation
 /// Talk mode: you speak, Petal answers out loud. Half-duplex: the mic is ignored while Petal talks,
 /// so it never hears itself.
 @MainActor
-final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+final class VoiceChat: NSObject, ObservableObject {
     enum State { case off, starting, listening, thinking, speaking }
     @Published var state: State = .off
     @Published var heard = ""    // what you said
@@ -18,7 +18,7 @@ final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     private var mic: MicCapture?
     private var transcriber: LiveTranscriber?
-    private let synth = AVSpeechSynthesizer()
+    private let speaker = Speaker()
     private var finals = "", volatile = ""
     private var silence: Task<Void, Never>?
     private var history: [(said: String, replied: String)] = []
@@ -27,7 +27,10 @@ final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     override init() {
         super.init()
-        synth.delegate = self
+        speaker.onIdle = { [weak self] in
+            guard let self, self.state == .speaking, !self.streaming else { return }
+            self.backToListening()
+        }
     }
 
     func toggle() { state == .off ? start() : stop() }
@@ -35,13 +38,14 @@ final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// Plays a sample after you pick a voice (only when not mid-conversation).
     func preview() {
         guard state == .off else { return }
-        synth.stopSpeaking(at: .immediate)
-        synth.speak(VoiceSettings.utterance("Hi, I'm Petal!"))
+        speaker.stop()
+        speaker.speak("Hi, I'm Petal!")
     }
 
     func start() {
         guard state == .off else { return }
         state = .starting; heard = ""; reply = ""; history = []
+        if VoiceSettings.kokoroVoice != nil { Kokoro.shared.warmUp() }
         Task {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 reply = "I need microphone access. Turn it on in System Settings → Privacy → Microphone."
@@ -69,7 +73,7 @@ final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     func stop() {
         silence?.cancel()
-        synth.stopSpeaking(at: .immediate)
+        speaker.stop()
         acceptingAudio = false; streaming = false
         mic?.stop(); mic = nil
         let t = transcriber; transcriber = nil
@@ -141,7 +145,7 @@ final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         }
         if final {
             streaming = false
-            if !synth.isSpeaking { backToListening() }
+            if !speaker.isSpeaking { backToListening() }
         }
     }
 
@@ -161,10 +165,9 @@ final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     private func enqueue(_ s: String) {
-        let u = VoiceSettings.utterance(s)
         acceptingAudio = false
         state = .speaking
-        synth.speak(u)
+        speaker.speak(s)
     }
 
     private func backToListening() {
@@ -177,12 +180,6 @@ final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in
-            guard state == .speaking, !synth.isSpeaking, !streaming else { return }
-            backToListening()
-        }
-    }
 }
 
 /// Which voice Petal speaks with: Premium/Enhanced voices first, a "cute" pitch, and Apple's fun voices.
@@ -215,6 +212,17 @@ enum VoiceSettings {
         return funIDs.contains(id) ? v.name : "\(v.name) (\(region))\(tier)"
     }
 
+    /// Saved choice; Kokoro's Heart by default once Kokoro is installed.
+    @MainActor static var selectedID: String {
+        UserDefaults.standard.string(forKey: "voiceID").flatMap { $0.isEmpty ? nil : $0 }
+            ?? (Kokoro.installed ? "kokoro:af_heart" : (natural.first ?? basic)?.identifier ?? "")
+    }
+    /// The Kokoro voice to use, if one is selected and installed.
+    @MainActor static var kokoroVoice: String? {
+        let id = selectedID
+        return id.hasPrefix("kokoro:") && Kokoro.installed ? String(id.dropFirst(7)) : nil
+    }
+    /// Apple voice: the selected one, or the fallback when Kokoro is in use.
     static var current: AVSpeechSynthesisVoice? {
         UserDefaults.standard.string(forKey: "voiceID").flatMap(AVSpeechSynthesisVoice.init(identifier:)) ?? natural.first ?? basic
     }
