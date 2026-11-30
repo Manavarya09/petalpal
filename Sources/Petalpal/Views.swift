@@ -57,7 +57,16 @@ struct PanelView: View {
             BotAvatar(type: avatar, state: app.mood == .thinking || app.mood == .alert ? .working : .default,
                       size: 64, color: app.mood == .alert ? BotColor("#ff453a") : nil)
                 .frame(width: 76, height: 76)
-                .help("Click to poke")
+                .simultaneousGesture(TapGesture().onEnded { withAnimation(.snappy) { app.liveAssist.toggle() } })
+                .overlay(alignment: .bottom) {
+                    if app.liveAssist {
+                        Text("LIVE").font(.system(size: 9, weight: .heavy)).foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.green, in: .capsule)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .help(app.liveAssist ? "Live Assist is on. Click to turn it off." : "Click to turn on Live Assist: I answer every question as it's asked.")
             VStack(alignment: .leading, spacing: 3) {
                 Menu {
                     Picker("Project", selection: Binding(get: { app.selectedID }, set: { app.select($0) })) {
@@ -94,24 +103,36 @@ struct PanelView: View {
 
     private var actions: some View {
         HStack(spacing: 6) {
-            Button("Catch Me Up", systemImage: "arrow.counterclockwise", action: app.catchUp)
+            Button("Catch Up", systemImage: "arrow.counterclockwise", action: app.catchUp)
                 .keyboardShortcut("k", modifiers: .command)
                 .help("Summarize the last few minutes (⌘K)")
                 .disabled(app.lines.isEmpty)
-            Button("Suggest Answer", systemImage: "text.bubble") { app.suggest(force: true) }
+            Button("Answer", systemImage: "text.bubble") { app.suggest(force: true) }
                 .keyboardShortcut(.return, modifiers: .command)
                 .help("What should I say right now? (⌘↩)")
                 .disabled(app.lines.isEmpty)
             Spacer()
+            Button { app.takeScreenshot() } label: { Image(systemName: "camera") }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .help("Screenshot the meeting, pinned to the transcript (⇧⌘S)")
+                .disabled(!app.isListening)
+            Button { Task { await app.toggleRecording() } } label: {
+                Image(systemName: app.recording ? "stop.circle.fill" : "record.circle")
+                    .foregroundStyle(app.recording ? Color.red : Color.primary)
+                    .symbolEffect(.pulse, isActive: app.recording)
+            }
+                .help(app.recording ? "Stop recording" : "Record the whole meeting: screen, call audio and your mic")
+                .disabled(!app.isListening)
             Menu {
+                Toggle("Live Assist", isOn: $app.liveAssist)
+                Toggle("Read Answers Aloud (Use Headphones)", isOn: $app.speakAnswers)
+                Divider()
                 Button("Projects…") { openWindow.bringUp("projects") }
                 Picker("Avatar", selection: $avatar) {
                     ForEach(BotAvatarType.allCases) { Text($0.rawValue.capitalized).tag($0) }
                 }
                 if !floating { Button("Keep on Top") { openWindow.bringUp("float") } }
-                Button("Open Saved Transcripts") {
-                    NSWorkspace.shared.open(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Petalpal"))
-                }
+                Button("Open Meeting Folder", action: app.openMeetingFolder)
                 Button("Clear Answers", action: app.clearCards).disabled(app.cards.isEmpty)
                 Divider()
                 Button("Quit Petalpal") { NSApp.terminate(nil) }.keyboardShortcut("q")
@@ -153,8 +174,8 @@ struct StatusLine: View {
         switch app.mood {
         case .alert: return .orange
         case .thinking: return .purple
-        case .listening: return .red
-        default: return .secondary
+        case .listening: return app.liveAssist ? .green : .red
+        default: return app.liveAssist ? .green : .secondary
         }
     }
     private func label(_ now: Date) -> String {
@@ -163,10 +184,11 @@ struct StatusLine: View {
         case .thinking: return "Thinking…"
         case .listening:
             let s = Int(now.timeIntervalSince(app.startedAt ?? now))
-            return String(format: "Listening %d:%02d", s / 60, s % 60)
-        default: return "Idle"
+            return String(format: app.liveAssist ? "Live Assist %d:%02d" : "Listening %d:%02d", s / 60, s % 60)
+        default: return app.liveAssist ? "Live Assist on" : "Idle"
         }
     }
+    // (recording shows as a pulsing red button in the toolbar)
 }
 
 struct LevelMeter: View {
@@ -220,7 +242,7 @@ struct AnswersList: View {
         } else {
             ScrollView {
                 LazyVStack(spacing: 8) {
-                    ForEach(app.cards) { AnswerRow(card: $0).transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity)) }
+                    ForEach(app.cards) { AnswerRow(card: $0, prominent: app.liveAssist && $0.id == app.cards.first?.id).transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity)) }
                 }
             }
             .scrollIndicators(.hidden)
@@ -230,6 +252,7 @@ struct AnswersList: View {
 
 struct AnswerRow: View {
     let card: AppState.Card
+    var prominent = false
     @State private var copied = false
     private var title: (String, String) {
         switch card.kind {
@@ -266,7 +289,7 @@ struct AnswerRow: View {
             } else if card.say.isEmpty {
                 ThinkingLine(since: card.time)
             } else {
-                Text(card.say).textSelection(.enabled)
+                Text(card.say).font(prominent ? .title3.weight(.medium) : .body).textSelection(.enabled)
                 ForEach(Array(card.points.enumerated()), id: \.offset) { _, p in
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text("•")
@@ -349,12 +372,12 @@ struct TranscriptList: View {
     var body: some View {
         if app.lines.isEmpty && app.partial.isEmpty {
             ContentUnavailableView("No transcript", systemImage: "waveform",
-                                   description: Text("The live transcript appears here and is saved to Documents/Petalpal when you stop."))
+                                   description: Text("The live transcript appears here and is saved with your screenshots in Documents/Petalpal when you stop."))
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(app.lines) { TranscriptLine(source: $0.source, text: $0.text, live: false) }
+                        ForEach(app.lines) { TranscriptLine(source: $0.source, text: $0.text, live: false, image: $0.image) }
                         ForEach(Array(app.partial.keys), id: \.self) { TranscriptLine(source: $0, text: app.partial[$0] ?? "", live: true) }
                         Color.clear.frame(height: 1).id("end")
                     }
@@ -369,13 +392,22 @@ struct TranscriptList: View {
 
 struct TranscriptLine: View {
     let source: AppState.Source; let text: String; let live: Bool
+    var image: URL? = nil
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: image == nil ? .firstTextBaseline : .top, spacing: 8) {
             Text(source.rawValue)
                 .font(.caption2.monospaced().weight(.semibold))
-                .foregroundStyle(source == .call ? Color.purple : Color.blue)
+                .foregroundStyle(source == .call ? Color.purple : source == .mic ? Color.blue : Color.orange)
                 .frame(width: 32, alignment: .leading)
-            Text(text).font(.callout).foregroundStyle(live ? .secondary : .primary)
+            if let image {
+                AsyncImage(url: image) { img in img.resizable().scaledToFit() } placeholder: { ProgressView().controlSize(.small) }
+                    .frame(maxHeight: 130)
+                    .clipShape(.rect(cornerRadius: 6))
+                    .onTapGesture { NSWorkspace.shared.open(image) }
+                    .help("Open screenshot")
+            } else {
+                Text(text).font(.callout).foregroundStyle(live ? .secondary : .primary)
+            }
         }
     }
 }
