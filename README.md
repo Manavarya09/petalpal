@@ -33,6 +33,7 @@ You're on a call. Someone asks about a project you only half remember, and three
 |---|---|
 | 💬 **Say this** | When someone asks you something, a short answer you can say appears, grounded in your project's docs and code. It streams in word by word. |
 | 🗣️ **Talk to it** | Press **Talk** (⌘T) and just speak. Petal answers out loud, like a conversation: no chat, no typing. It remembers what you said and knows your project. |
+| 🎀 **A cute voice** | Free neural voices from [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Heart, Bella, Sky…) that run locally, with a Cute pitch setting. Falls back to Apple voices. |
 | 🟢 **Live Assist** | Click the flower. It answers every question the moment it's asked, shows the newest answer large, and can read it into your headphones. |
 | ↩️ **Catch me up** | Zoned out? One click gives you a summary of the last few minutes and anything that was asked of you. |
 | ✅ **Live fact check** | Every 20 seconds, numbers, dates and claims are checked against the web and your project. The flower turns red when something's off. |
@@ -77,6 +78,14 @@ cd petalpal
 
 The flower appears in your menu bar. To keep it, drag `Petalpal.app` into `/Applications`.
 
+**Optional: the cute Kokoro voice** (free, about 200 MB, runs on your Mac):
+
+```bash
+./scripts/setup-kokoro.sh
+```
+
+Or click `…` → Voice → **Set Up Kokoro Voices** in the app. It needs [uv](https://docs.astral.sh/uv/) or Python 3.10–3.13.
+
 On first **Start**, macOS asks for:
 
 1. **Microphone**: to hear you and the room.
@@ -114,7 +123,8 @@ Recording laws differ by place. In many places, everyone on a call has to agree 
 - With laptop speakers, the mic also picks up the call, so lines can show up twice. Headphones fix it, and you need them for Read Answers Aloud too.
 - Each answer takes a few seconds because the Claude CLI starts up on every request.
 - English-first. It uses your Mac's locale when Apple supports it.
-- Talk mode doesn't listen while Petal is speaking, so you can't interrupt it mid-sentence yet. For a nicer voice, download a Premium voice in System Settings → Accessibility → Spoken Content.
+- Talk mode doesn't listen while Petal is speaking, so you can't interrupt it mid-sentence yet.
+- Siri voices can't be used by apps outside Apple's own. Use Kokoro or an Apple Premium voice (System Settings → Accessibility → Spoken Content).
 
 ## Project layout
 
@@ -125,7 +135,11 @@ Sources/Petalpal/
   AppState.swift      meeting session: transcript, answers, catch-up, fact check
   Audio.swift         mic + system audio capture, on-device transcription
   Capture.swift       screenshots and full-meeting recording (ScreenCaptureKit)
-  VoiceChat.swift     Talk mode: listen, take turns, answer out loud
+  VoiceChat.swift     Talk mode: listen, take turns, answer out loud; voice settings
+  Speaker.swift       speaks with Kokoro (local server) or Apple voices, in order
+scripts/
+  setup-kokoro.sh     installs the free Kokoro voice (venv + 88 MB model)
+  kokoro_server.py    tiny local server Petalpal starts for Kokoro
   Brain.swift         runs Claude through the local Claude Code CLI
   Projects.swift      projects, context building, project auto-detect
 Sources/BotAvatarsKit/   vendored avatar library (MIT), patched for macOS
@@ -139,6 +153,7 @@ Run the tests with `swift test`, or `PETALPAL_LIVE=1 swift test` to include a re
 - Bot avatars: [BotAvatarsKit](https://github.com/Jakubantalik/Libraries.dev) by Jakub Antalik (MIT), vendored with two small macOS patches marked `Petalpal patch`.
 - Transcription: Apple's `SpeechAnalyzer`. Audio: `ScreenCaptureKit` and `AVAudioEngine`.
 - Brain: [Claude](https://claude.com) through Claude Code.
+- Voice: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) by hexgrad (Apache-2.0), run with [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (MIT). The model is downloaded by the setup script, not included in this repo.
 
 ## License
 
