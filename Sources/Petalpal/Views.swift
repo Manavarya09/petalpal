@@ -1,0 +1,506 @@
+import SwiftUI
+import AppKit
+import BotAvatarsKit
+
+struct PanelView: View {
+    @EnvironmentObject var app: AppState
+    @Environment(\.openWindow) private var openWindow
+    var floating = false
+    @State private var question = ""
+    @AppStorage("avatar") private var avatar: BotAvatarType = .flower
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            actions
+            Picker("View", selection: $app.tab) {
+                Text(app.cards.isEmpty ? "Answers" : "Answers \(app.cards.count)").tag(AppState.Tab.say)
+                Text(app.facts.isEmpty ? "Facts" : "Facts \(app.facts.count)").tag(AppState.Tab.facts)
+                Text("Transcript").tag(AppState.Tab.transcript)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: .infinity)
+            if let n = app.notice { Banner(text: n, symbol: "info.circle", tint: .yellow) { app.notice = nil } }
+            if !app.signedIn {
+                Banner(text: "Claude is signed out, so answers are off.", symbol: "person.crop.circle.badge.exclamationmark", tint: .orange,
+                       actionTitle: "Sign In", action: app.signIn)
+            }
+            Group {
+                if app.showPicker { ProjectChooser() } else { content }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 6) {
+                TextField("Ask about this project…", text: $question)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(send)
+                Button(action: send) { Image(systemName: "arrow.up") }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(question.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(12)
+        .frame(width: 360, height: 540)
+        .onAppear { Task { await app.refreshSignIn() } }
+    }
+
+    private func send() { app.ask(question); question = "" }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            BotAvatar(type: avatar, state: app.mood == .thinking || app.mood == .alert ? .working : .default,
+                      size: 64, color: app.mood == .alert ? BotColor("#ff453a") : nil)
+                .frame(width: 76, height: 76)
+                .help("Click to poke")
+            VStack(alignment: .leading, spacing: 3) {
+                Menu {
+                    Picker("Project", selection: Binding(get: { app.selectedID }, set: { app.select($0) })) {
+                        Text("No project").tag(UUID?.none)
+                        ForEach(app.projects) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    .pickerStyle(.inline)
+                    Divider()
+                    Button("New Project…") { app.newProject(); openWindow.bringUp("projects") }
+                    Button("Edit Projects…") { openWindow.bringUp("projects") }
+                } label: {
+                    Text(app.selected?.name ?? "Choose project").font(.headline)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(app.isListening)
+                StatusLine()
+                if app.isListening {
+                    HStack(spacing: 10) {
+                        LevelMeter(label: "Call", level: app.callAudioOn ? app.callLevel : 0)
+                        LevelMeter(label: "Mic", level: app.micLevel)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            Button(action: app.startTapped) {
+                Label(app.isListening ? "Stop" : "Start", systemImage: app.isListening ? "stop.fill" : "mic.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(app.isListening ? .red : .accentColor)
+            .controlSize(.large)
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 6) {
+            Button("Catch Me Up", systemImage: "arrow.counterclockwise", action: app.catchUp)
+                .disabled(app.lines.isEmpty)
+            Button("Suggest Answer", systemImage: "text.bubble") { app.suggest(force: true) }
+                .disabled(app.lines.isEmpty)
+            Spacer()
+            Menu {
+                Button("Projects…") { openWindow.bringUp("projects") }
+                Picker("Avatar", selection: $avatar) {
+                    ForEach(BotAvatarType.allCases) { Text($0.rawValue.capitalized).tag($0) }
+                }
+                if !floating { Button("Keep on Top") { openWindow.bringUp("float") } }
+                Button("Open Saved Transcripts") {
+                    NSWorkspace.shared.open(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Petalpal"))
+                }
+                Divider()
+                Button("Quit Petalpal") { NSApp.terminate(nil) }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch app.tab {
+        case .say: AnswersList()
+        case .facts: FactsList()
+        case .transcript: TranscriptList()
+        }
+    }
+}
+
+// MARK: - Header pieces
+
+struct StatusLine: View {
+    @EnvironmentObject var app: AppState
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            HStack(spacing: 5) {
+                Circle().fill(color).frame(width: 6, height: 6)
+                Text(label(ctx.date)).monospacedDigit()
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+    private var color: Color {
+        switch app.mood {
+        case .alert: return .orange
+        case .thinking: return .purple
+        case .listening: return .red
+        default: return .secondary
+        }
+    }
+    private func label(_ now: Date) -> String {
+        switch app.mood {
+        case .alert: return "Check that claim"
+        case .thinking: return "Thinking…"
+        case .listening:
+            let s = Int(now.timeIntervalSince(app.startedAt ?? now))
+            return String(format: "Listening %d:%02d", s / 60, s % 60)
+        default: return "Idle"
+        }
+    }
+}
+
+struct LevelMeter: View {
+    let label: String; let level: Float
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label).font(.caption2).foregroundStyle(.secondary).fixedSize()
+            ProgressView(value: Double(min(1, level * 20)))
+                .progressViewStyle(.linear)
+                .controlSize(.mini)
+                .frame(width: 36)
+        }
+    }
+}
+
+struct Banner: View {
+    let text: String; let symbol: String; let tint: Color
+    var actionTitle = "Dismiss"
+    let action: () -> Void
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            Text(text).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            Button(actionTitle, action: action).buttonStyle(.link)
+        }
+        .font(.caption)
+        .padding(8)
+        .background(tint.opacity(0.1), in: .rect(cornerRadius: 6))
+    }
+}
+
+// MARK: - Lists
+
+private struct Row<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) { content }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quinary, in: .rect(cornerRadius: 8))
+    }
+}
+
+struct AnswersList: View {
+    @EnvironmentObject var app: AppState
+    var body: some View {
+        if app.cards.isEmpty {
+            ContentUnavailableView("No answers yet", systemImage: "text.bubble",
+                                   description: Text(app.isListening ? "When someone asks you something, a suggested reply appears here." : "Press Start and pick the project for this call."))
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 8) { ForEach(app.cards) { AnswerRow(card: $0) } }
+            }
+            .animation(.default, value: app.cards.count)
+        }
+    }
+}
+
+struct AnswerRow: View {
+    let card: AppState.Card
+    @State private var copied = false
+    private var title: (String, String) {
+        switch card.kind {
+        case "catchup": return ("Catch-up", "arrow.counterclockwise")
+        case "ask": return ("Answer", "questionmark.bubble")
+        default: return ("Say this", "quote.bubble")
+        }
+    }
+    var body: some View {
+        Row {
+            HStack(spacing: 4) {
+                Label(title.0, systemImage: title.1).font(.caption.weight(.semibold))
+                if !card.trigger.isEmpty && card.kind != "catchup" {
+                    Text("· \(card.trigger)").font(.caption).lineLimit(1)
+                }
+                Spacer()
+                Text(card.time, style: .time).font(.caption2)
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(card.say, forType: .string)
+                    copied = true
+                } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
+                    .buttonStyle(.borderless)
+                    .help("Copy")
+            }
+            .foregroundStyle(.secondary)
+            Text(card.say).textSelection(.enabled)
+            ForEach(card.points, id: \.self) { p in
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("•")
+                    Text(p).textSelection(.enabled)
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            }
+            if card.confidence == "low" {
+                Label("Low confidence, double-check", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+}
+
+struct FactsList: View {
+    @EnvironmentObject var app: AppState
+    var body: some View {
+        if app.facts.isEmpty {
+            ContentUnavailableView("No claims checked yet", systemImage: "checkmark.seal",
+                                   description: Text("Every 20 seconds, numbers, dates and claims are checked against the web and your project."))
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 8) { ForEach(app.facts) { FactRow(fact: $0) } }
+            }
+        }
+    }
+}
+
+struct FactRow: View {
+    let fact: AppState.Fact
+    private var style: (Color, String) {
+        switch fact.verdict.lowercased() {
+        case "true": return (.green, "checkmark.circle.fill")
+        case "false": return (.red, "xmark.circle.fill")
+        case "misleading": return (.orange, "exclamationmark.triangle.fill")
+        default: return (.secondary, "questionmark.circle.fill")
+        }
+    }
+    var body: some View {
+        Row {
+            HStack(spacing: 4) {
+                Image(systemName: style.1).foregroundStyle(style.0)
+                Text(fact.verdict.capitalized).font(.caption.weight(.semibold))
+                Spacer()
+                if let s = fact.speaker { Text(s).font(.caption2.monospaced()).foregroundStyle(.secondary) }
+            }
+            Text(fact.claim).font(.callout.weight(.medium))
+            Text(fact.explanation).font(.callout).foregroundStyle(.secondary)
+            if let c = fact.correction, !c.isEmpty {
+                Text(c).font(.callout).foregroundStyle(style.0)
+            }
+            HStack(spacing: 10) {
+                ForEach((fact.sources ?? []).prefix(3), id: \.self) { s in
+                    if let u = URL(string: s) { Link(u.host() ?? s, destination: u).font(.caption) }
+                }
+            }
+        }
+    }
+}
+
+struct TranscriptList: View {
+    @EnvironmentObject var app: AppState
+    var body: some View {
+        if app.lines.isEmpty && app.partial.isEmpty {
+            ContentUnavailableView("No transcript", systemImage: "waveform",
+                                   description: Text("The live transcript appears here and is saved to Documents/Petalpal when you stop."))
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(app.lines) { TranscriptLine(source: $0.source, text: $0.text, live: false) }
+                        ForEach(Array(app.partial.keys), id: \.self) { TranscriptLine(source: $0, text: app.partial[$0] ?? "", live: true) }
+                        Color.clear.frame(height: 1).id("end")
+                    }
+                    .textSelection(.enabled)
+                }
+                .onChange(of: app.lines.count) { proxy.scrollTo("end") }
+                .onChange(of: app.partial) { proxy.scrollTo("end") }
+            }
+        }
+    }
+}
+
+struct TranscriptLine: View {
+    let source: AppState.Source; let text: String; let live: Bool
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(source.rawValue)
+                .font(.caption2.monospaced().weight(.semibold))
+                .foregroundStyle(source == .call ? Color.purple : Color.blue)
+                .frame(width: 32, alignment: .leading)
+            Text(text).font(.callout).foregroundStyle(live ? .secondary : .primary)
+        }
+    }
+}
+
+// MARK: - "Which project?" step on Start
+
+struct ProjectChooser: View {
+    @EnvironmentObject var app: AppState
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Which project is this call about?").font(.headline)
+            List {
+                row("New project…", detail: "Add a folder and notes", symbol: "plus", selected: false) {
+                    app.showPicker = false; app.newProject(); openWindow.bringUp("projects")
+                }
+                ForEach(app.projects) { p in
+                    row(p.name, detail: p.folder.isEmpty ? "Notes only" : (p.folder as NSString).abbreviatingWithTildeInPath,
+                        symbol: "folder", selected: p.id == app.selectedID) { app.begin(with: p) }
+                }
+                row("General meeting", detail: "No project context", symbol: "person.2", selected: false) { app.begin(with: nil) }
+                if !app.suggestions.isEmpty {
+                    Section("Found on this Mac") {
+                        ForEach(app.suggestions.prefix(10), id: \.self) { path in
+                            row((path as NSString).lastPathComponent, detail: (path as NSString).abbreviatingWithTildeInPath,
+                                symbol: "folder.badge.plus", selected: false) { app.begin(with: app.addFound(path)) }
+                        }
+                    }
+                }
+            }
+            .listStyle(.bordered)
+            HStack {
+                Button("Edit Projects…") { openWindow.bringUp("projects") }
+                Spacer()
+                Button("Cancel") { app.showPicker = false }.keyboardShortcut(.cancelAction)
+            }
+            .controlSize(.small)
+        }
+    }
+
+    private func row(_ title: String, detail: String, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                if selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Projects editor window
+
+struct ProjectsEditor: View {
+    @EnvironmentObject var app: AppState
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                List(selection: $app.editingID) {
+                    Section("My Projects") {
+                        ForEach(app.projects) { p in
+                            Label(p.name, systemImage: "folder").tag(p.id)
+                                .contextMenu { Button("Remove", role: .destructive) { app.removeProject(p.id) } }
+                        }
+                    }
+                    Section {
+                        if app.scanning {
+                            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Scanning…").foregroundStyle(.secondary) }
+                        } else if app.suggestions.isEmpty {
+                            Text("Nothing new found").foregroundStyle(.secondary)
+                        }
+                        ForEach(app.suggestions, id: \.self) { path in
+                            HStack {
+                                Label((path as NSString).lastPathComponent, systemImage: "folder.badge.plus")
+                                    .foregroundStyle(.secondary)
+                                    .help((path as NSString).abbreviatingWithTildeInPath)
+                                Spacer()
+                                Button { app.addFound(path) } label: { Image(systemName: "plus.circle.fill") }
+                                    .buttonStyle(.borderless)
+                                    .help("Add project")
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("Found in \((app.scanRoot as NSString).abbreviatingWithTildeInPath)").lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Menu {
+                                Button("Change Root Folder…") {
+                                    let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
+                                    panel.directoryURL = URL(fileURLWithPath: app.scanRoot)
+                                    if panel.runModal() == .OK, let u = panel.url { app.scanRoot = u.path }
+                                }
+                                Button("Rescan") { app.scanProjects() }
+                                if !app.suggestions.isEmpty {
+                                    Button("Add All \(app.suggestions.count)") { app.suggestions.forEach { app.addFound($0) } }
+                                }
+                            } label: { Image(systemName: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        }
+                    }
+                }
+                Divider()
+                HStack(spacing: 0) {
+                    Button { app.newProject() } label: { Image(systemName: "plus").frame(width: 24, height: 20) }
+                        .help("New empty project")
+                    Button { if let id = app.editingID { app.removeProject(id) } } label: { Image(systemName: "minus").frame(width: 24, height: 20) }
+                        .disabled(app.editingID == nil)
+                        .help("Remove project")
+                    Spacer()
+                }
+                .buttonStyle(.borderless)
+                .padding(4)
+            }
+            .frame(width: 240)
+            Divider()
+            if let i = app.projects.firstIndex(where: { $0.id == app.editingID }) {
+                Form {
+                    TextField("Name", text: $app.projects[i].name)
+                    LabeledContent("Folder") {
+                        HStack {
+                            Text(app.projects[i].folder.isEmpty ? "None" : (app.projects[i].folder as NSString).abbreviatingWithTildeInPath)
+                                .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            Button("Choose…") {
+                                let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
+                                if panel.runModal() == .OK, let u = panel.url { app.projects[i].folder = u.path }
+                            }
+                        }
+                    }
+                    Section("Notes") {
+                        TextEditor(text: $app.projects[i].note).frame(minHeight: 200)
+                    }
+                    Text("Notes and the folder's README/docs are sent with each request. Claude can also search the folder.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .formStyle(.grouped)
+            } else {
+                ContentUnavailableView {
+                    Label(app.projects.isEmpty ? "No projects yet" : "No project selected", systemImage: "folder.badge.plus")
+                } description: {
+                    Text("Add a project, choose its folder, and add notes such as people, goals and key numbers.")
+                } actions: {
+                    Button("Add Project") { app.newProject() }.buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .frame(width: 700, height: 460)
+        .onAppear { if app.editingID == nil { app.editingID = app.projects.first?.id }; app.scanProjects() }
+    }
+}
+
+extension OpenWindowAction {
+    /// Menu bar apps don't come to the front on their own, so force the window up.
+    @MainActor func bringUp(_ id: String) {
+        callAsFunction(id: id)
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            NSApp.windows.first { $0.identifier?.rawValue.contains(id) == true }?.makeKeyAndOrderFront(nil)
+        }
+    }
+}
