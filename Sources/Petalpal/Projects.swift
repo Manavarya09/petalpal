@@ -72,3 +72,34 @@ enum ContextBuilder {
         }
     }
 }
+
+/// Finds project folders under a root: anything with a .git or a common manifest file.
+enum ProjectScanner {
+    static let markers = [".git", "package.json", "Package.swift", "pyproject.toml", "Cargo.toml", "go.mod", "pom.xml",
+                          "build.gradle", "requirements.txt", "composer.json", "Gemfile", "pubspec.yaml"]
+    static let skip: Set<String> = ContextBuilder.skip.union(["Library", "Applications", "Pictures", "Music", "Movies", "Public", "Photos"])
+
+    static func scan(_ root: URL, maxDepth: Int = 3) -> [String] {
+        let fm = FileManager.default
+        var found: [String] = [], queue: [(URL, Int)] = [(root, 0)], visited = 0
+        while !queue.isEmpty, visited < 4000, found.count < 150 {
+            let (dir, depth) = queue.removeFirst()
+            visited += 1
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: dir.appendingPathComponent(".git").path, isDirectory: &isDir), !isDir.boolValue {
+                continue // a git worktree or submodule (.git is a file): copy of a real project, skip
+            }
+            if markers.contains(where: { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }) {
+                found.append(dir.path)
+                continue // don't look for projects inside a project
+            }
+            guard depth < maxDepth,
+                  let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
+            for i in items where !skip.contains(i.lastPathComponent) {
+                let v = try? i.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if v?.isDirectory == true && v?.isSymbolicLink != true { queue.append((i, depth + 1)) }
+            }
+        }
+        return found.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+}
