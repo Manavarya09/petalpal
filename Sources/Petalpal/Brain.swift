@@ -17,15 +17,14 @@ enum Brain {
     CALL = audio playing on the laptop (remote participants). MIC = the user's microphone \
     (the user, plus anyone in the room or on a phone speaker nearby). Transcripts are \
     machine-generated, so fix obvious mishearings. Be fast and concrete. \
-    Never invent project facts: if the context doesn't say, say so. Reply with ONLY the JSON asked for.
+    Never invent project facts: if the context doesn't say, say so. Follow the reply format you are given exactly.
     """
 
-    /// Runs one headless Claude turn and returns its final text.
-    static func run(_ prompt: String, cwd: String?, tools: [String], model: String = "sonnet", timeout: TimeInterval = 120) async throws -> String {
+    private static func process(cwd: String?, tools: [String], model: String, output: [String]) throws -> Process {
         guard let claude = claudePath else { throw Failure(message: "Claude CLI not found. Install Claude Code, then run `claude auth login`.") }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: claude)
-        p.arguments = ["-p", "--output-format", "json", "--model", model,
+        p.arguments = ["-p"] + output + ["--model", model,
                        "--system-prompt", persona,
                        "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
                        "--no-session-persistence", "--no-chrome",
@@ -36,6 +35,45 @@ enum Brain {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
         p.environment = env
+        return p
+    }
+
+    /// Streams one headless Claude turn: `onText` gets the reply so far as it's written; returns the final text.
+    static func stream(_ prompt: String, cwd: String?, tools: [String], model: String = "sonnet", timeout: TimeInterval = 120,
+                       onText: @escaping @MainActor (String) -> Void) async throws -> String {
+        let p = try process(cwd: cwd, tools: tools, model: model, output: ["--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+        let input = Pipe(), output = Pipe(), errors = Pipe()
+        p.standardInput = input; p.standardOutput = output; p.standardError = errors
+        try p.run()
+        input.fileHandleForWriting.write(Data(prompt.utf8))
+        try? input.fileHandleForWriting.close()
+        let killer = Task { try? await Task.sleep(for: .seconds(timeout)); if p.isRunning { p.terminate() } }
+        defer { killer.cancel() }
+
+        struct Event: Decodable {
+            struct Inner: Decodable { let type: String; let delta: Delta? }
+            struct Delta: Decodable { let type: String?; let text: String? }
+            let type: String; let event: Inner?; let result: String?; let is_error: Bool?
+        }
+        var text = "", final: String?, failed = false
+        for try await line in output.fileHandleForReading.bytes.lines {
+            guard let ev = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else { continue }
+            if ev.type == "stream_event", let e = ev.event {
+                if e.type == "message_start" { text = "" } // only show the latest message, not text before a tool call
+                if e.delta?.type == "text_delta", let t = e.delta?.text { text += t; let snap = text; await onText(snap) }
+            } else if ev.type == "result" {
+                final = ev.result; failed = ev.is_error ?? false
+            }
+        }
+        p.waitUntilExit()
+        if let final { if failed { throw Failure(message: final) }; return final }
+        let err = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        throw Failure(message: p.terminationReason == .uncaughtSignal ? "Claude took too long and was stopped." : (err.isEmpty ? "Claude returned nothing." : String(err.prefix(300))))
+    }
+
+    /// Runs one headless Claude turn and returns its final text.
+    static func run(_ prompt: String, cwd: String?, tools: [String], model: String = "sonnet", timeout: TimeInterval = 120) async throws -> String {
+        let p = try process(cwd: cwd, tools: tools, model: model, output: ["--output-format", "json"])
         let input = Pipe(), output = Pipe(), errors = Pipe()
         p.standardInput = input; p.standardOutput = output; p.standardError = errors
 
