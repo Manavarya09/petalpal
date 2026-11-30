@@ -18,7 +18,7 @@ struct PetalpalApp: App {
         MenuBarExtra {
             PanelView().environmentObject(app)
         } label: {
-            Image(systemName: app.menuIcon)
+            Image(nsImage: MenuIcon.image(listening: app.isListening, alert: app.alert))
         }
         .menuBarExtraStyle(.window)
 
@@ -36,6 +36,32 @@ struct PetalpalApp: App {
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
+    }
+}
+
+/// The menu bar icon: the same chubby five-petal flower as the avatar, with two eyes.
+enum MenuIcon {
+    static func image(listening: Bool, alert: Bool, size: CGFloat = 18) -> NSImage {
+        let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
+            let u = size / 18, c = CGPoint(x: 9 * u, y: 9 * u)
+            let flower = NSBezierPath()
+            for k in 0..<5 {
+                let a = CGFloat(k) * 2 * .pi / 5 + .pi / 2, r = 4.3 * u, d = 4.1 * u
+                flower.append(NSBezierPath(ovalIn: NSRect(x: c.x + cos(a) * d - r, y: c.y + sin(a) * d - r, width: r * 2, height: r * 2)))
+            }
+            flower.append(NSBezierPath(ovalIn: NSRect(x: c.x - 5.2 * u, y: c.y - 5.2 * u, width: 10.4 * u, height: 10.4 * u)))
+            let base = alert ? NSColor(srgbRed: 1, green: 0.33, blue: 0.33, alpha: 1) : NSColor(srgbRed: 0.91, green: 0.36, blue: 0.6, alpha: 1)
+            NSGradient(starting: base.blended(withFraction: 0.35, of: .white)!, ending: base)!.draw(in: flower, angle: -60)
+            NSColor(srgbRed: 0.16, green: 0.12, blue: 0.26, alpha: 1).setFill()
+            for x in [6.1, 10.1] { NSBezierPath(ovalIn: NSRect(x: x * u, y: 7.6 * u, width: 1.9 * u, height: 2.9 * u)).fill() }
+            if listening {
+                NSColor.systemRed.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 13 * u, y: 0.4 * u, width: 4.6 * u, height: 4.6 * u)).fill()
+            }
+            return true
+        }
+        img.isTemplate = false
+        return img
     }
 }
 
@@ -57,6 +83,11 @@ enum Snapshot {
             win.orderOut(nil)
         }
 
+        save(HStack(spacing: 20) {
+            Image(nsImage: MenuIcon.image(listening: false, alert: false, size: 72))
+            Image(nsImage: MenuIcon.image(listening: true, alert: false, size: 72))
+            Image(nsImage: MenuIcon.image(listening: true, alert: true, size: 72))
+        }.padding(10), CGSize(width: 276, height: 92), "menu-icon.png")
         save(BotAvatar(type: .flower, size: 220).frame(width: 260, height: 260), CGSize(width: 260, height: 260), "flower.png")
 
         let slide = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("petalpal-demo-slide.png")
@@ -108,5 +139,9 @@ enum Snapshot {
         state.tab = .facts; save(panel(), size, "panel-facts.png")
         state.tab = .transcript; save(panel(), size, "panel-transcript.png")
         state.alert = true; state.tab = .facts; save(panel(), size, "panel-alert.png")
+        state.alert = false; state.isListening = false
+        state.voice.state = .speaking
+        state.voice.reply = "Thursday, most likely. The renderer's merged, so it's just the rounding fix left."
+        save(panel(), size, "panel-talk.png")
     }
 }
