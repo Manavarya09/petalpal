@@ -14,6 +14,7 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 10) {
             header
             actions
+            if app.voice.state == .off {
             Picker("View", selection: $app.tab) {
                 Text(app.cards.isEmpty ? "Answers" : "Answers \(app.cards.count)").tag(AppState.Tab.say)
                 Text(app.facts.isEmpty ? "Facts" : "Facts \(app.facts.count)").tag(AppState.Tab.facts)
@@ -22,18 +23,21 @@ struct PanelView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(maxWidth: .infinity)
+            }
             if let n = app.notice { Banner(text: n, symbol: "info.circle", tint: .yellow) { app.notice = nil } }
             if !app.signedIn {
                 Banner(text: "Claude is signed out, so answers are off.", symbol: "person.crop.circle.badge.exclamationmark", tint: .orange,
                        actionTitle: "Sign In", action: app.signIn)
             }
             Group {
-                if app.showPicker { ProjectChooser().transition(.opacity) } else { content }
+                if app.showPicker { ProjectChooser().transition(.opacity) }
+                else { VoiceSwitch(voice: app.voice) { content } }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .animation(.snappy, value: app.showPicker)
             .animation(.snappy, value: app.tab)
             .animation(.snappy, value: app.cards.map(\.id))
+            if app.voice.state == .off {
             HStack(spacing: 6) {
                 TextField("Ask anything about this project…", text: $question)
                     .textFieldStyle(.roundedBorder)
@@ -42,6 +46,7 @@ struct PanelView: View {
                 Button(action: send) { Image(systemName: "arrow.up") }
                     .buttonStyle(.borderedProminent)
                     .disabled(question.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
             }
         }
         .padding(12)
@@ -112,6 +117,8 @@ struct PanelView: View {
                 .help("What should I say right now? (⌘↩)")
                 .disabled(app.lines.isEmpty)
             Spacer()
+            if !app.isListening { TalkButton(voice: app.voice) }
+            if app.isListening {
             Button { app.takeScreenshot() } label: { Image(systemName: "camera") }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .help("Screenshot the meeting, pinned to the transcript (⇧⌘S)")
@@ -122,7 +129,7 @@ struct PanelView: View {
                     .symbolEffect(.pulse, isActive: app.recording)
             }
                 .help(app.recording ? "Stop recording" : "Record the whole meeting: screen, call audio and your mic")
-                .disabled(!app.isListening)
+            }
             Menu {
                 Toggle("Live Assist", isOn: $app.liveAssist)
                 Toggle("Read Answers Aloud (Use Headphones)", isOn: $app.speakAnswers)
@@ -574,5 +581,74 @@ extension OpenWindowAction {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             NSApp.windows.first { $0.identifier?.rawValue.contains(id) == true }?.makeKeyAndOrderFront(nil)
         }
+    }
+}
+
+// MARK: - Talk mode
+
+struct TalkButton: View {
+    @ObservedObject var voice: VoiceChat
+    var body: some View {
+        Button(voice.state == .off ? "Talk" : "End", systemImage: voice.state == .off ? "waveform" : "xmark", action: voice.toggle)
+            .keyboardShortcut("t", modifiers: .command)
+            .help(voice.state == .off ? "Talk to Petal out loud (⌘T)" : "End the conversation (⌘T)")
+    }
+}
+
+/// Shows the voice screen while talking, the normal tabs otherwise.
+struct VoiceSwitch<Normal: View>: View {
+    @ObservedObject var voice: VoiceChat
+    @ViewBuilder var normal: Normal
+    var body: some View {
+        Group {
+            if voice.state == .off { normal } else { TalkView(voice: voice).transition(.opacity.combined(with: .scale(scale: 0.97))) }
+        }
+        .animation(.snappy, value: voice.state == .off)
+    }
+}
+
+struct TalkView: View {
+    @ObservedObject var voice: VoiceChat
+    @AppStorage("avatar") private var avatar: BotAvatarType = .flower
+
+    private var status: String {
+        switch voice.state {
+        case .starting: return "Waking up…"
+        case .listening: return voice.heard.isEmpty ? "I'm listening…" : "Listening…"
+        case .thinking: return "Thinking…"
+        case .speaking: return "Speaking…"
+        case .off: return ""
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Spacer(minLength: 0)
+            BotAvatar(type: avatar, state: voice.state == .thinking ? .working : .default, size: 120)
+                .frame(width: 150, height: 150)
+                .scaleEffect(voice.state == .listening ? 1 + CGFloat(min(voice.level * 3, 0.14)) : voice.state == .speaking ? 1.05 : 1)
+                .animation(.spring(duration: 0.25), value: voice.level)
+                .animation(.spring(duration: 0.4), value: voice.state)
+            Text(status).font(.headline).contentTransition(.opacity)
+            Group {
+                if voice.state == .speaking || (voice.state == .thinking && !voice.reply.isEmpty) {
+                    Text(voice.reply).font(.title3)
+                } else if !voice.heard.isEmpty {
+                    Text("“\(voice.heard)”").font(.callout).italic().foregroundStyle(.secondary)
+                } else {
+                    Text("Just talk. I'll answer out loud.").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .lineLimit(5)
+            .padding(.horizontal, 8)
+            .animation(.snappy, value: voice.reply)
+            Spacer(minLength: 0)
+            Button("End Conversation", systemImage: "xmark", action: voice.stop)
+                .keyboardShortcut(.cancelAction)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity)
     }
 }

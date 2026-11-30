@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import Combine
 
 enum Mood: Equatable { case idle, listening, thinking, alert }
 
@@ -106,12 +107,11 @@ final class AppState: ObservableObject {
         if isListening { return .listening }
         return .idle
     }
-    var menuIcon: String { alert ? "exclamationmark.bubble.fill" : isListening ? "camera.macro.circle.fill" : "camera.macro" }
 
     private var context = "", contextFor: UUID?? = nil
 
     /// Project context, built off the main thread once per project and cached.
-    private func loadContext() async -> String {
+    func loadContext() async -> String {
         if contextFor == .some(selectedID), !context.isEmpty { return context }
         let p = selected, id = selectedID
         let built = await Task.detached { p.map(ContextBuilder.build) ?? "PROJECT: none (general meeting)" }.value
@@ -124,8 +124,16 @@ final class AppState: ObservableObject {
     private var unchecked: [Line] = [], checking = false
     private var factTimer: Timer?
 
+    /// Talk mode: speak to Petal, it answers out loud.
+    let voice = VoiceChat()
+    private var voiceSub: AnyCancellable?
+
     init() {
         Task { signedIn = await Brain.isSignedIn() }
+        voiceSub = voice.objectWillChange.sink { [weak self] in self?.objectWillChange.send() } // panel reacts to Talk mode
+        voice.context = { [weak self] in await self?.loadContext() ?? "" }
+        voice.cwd = { [weak self] in self?.selected?.folder }
+        voice.tools = { [weak self] in (self?.tools ?? []) + ["WebSearch"] }
         Task { _ = await loadContext() }
     }
 
@@ -135,6 +143,7 @@ final class AppState: ObservableObject {
 
     func begin(with project: Project?) {
         showPicker = false
+        voice.stop() // the meeting needs the mic
         select(project?.id)
         lines = []; cards = []; facts = []; partial = [:]; unchecked = []; notice = nil
         isListening = true; startedAt = Date()
@@ -225,7 +234,7 @@ final class AppState: ObservableObject {
         return String((all + "\n" + live).suffix(maxChars))
     }
 
-    private var tools: [String] { (selected?.folder.isEmpty ?? true) ? [] : ["Read", "Grep", "Glob"] }
+    var tools: [String] { (selected?.folder.isEmpty ?? true) ? [] : ["Read", "Grep", "Glob"] }
 
     // MARK: Claude
 
