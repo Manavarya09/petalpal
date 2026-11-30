@@ -10,7 +10,9 @@ final class AppState: ObservableObject {
 
     struct Line: Identifiable { let id = UUID(); let source: Source; let text: String; let time = Date() }
     struct Card: Identifiable {
-        let id = UUID(); var kind: String; var trigger: String; var say: String; var points: [String]; var confidence: String; let time = Date()
+        var id = UUID(); var kind: String; var trigger: String
+        var say = ""; var points: [String] = []; var pending = false; var error: String?
+        let time = Date()
     }
     struct Fact: Identifiable, Decodable {
         var id = UUID()
@@ -28,6 +30,7 @@ final class AppState: ObservableObject {
     func select(_ id: UUID?) {
         selectedID = id
         UserDefaults.standard.set(id?.uuidString, forKey: "selected")
+        Task { _ = await loadContext() } // warm up so the first answer is quick
     }
 
     // auto-detected project folders under a root you choose
@@ -95,14 +98,26 @@ final class AppState: ObservableObject {
     }
     var menuIcon: String { alert ? "exclamationmark.bubble.fill" : isListening ? "camera.macro.circle.fill" : "camera.macro" }
 
-    private var context = ""
+    private var context = "", contextFor: UUID?? = nil
+
+    /// Project context, built off the main thread once per project and cached.
+    private func loadContext() async -> String {
+        if contextFor == .some(selectedID), !context.isEmpty { return context }
+        let p = selected, id = selectedID
+        let built = await Task.detached { p.map(ContextBuilder.build) ?? "PROJECT: none (general meeting)" }.value
+        if id == selectedID { context = built; contextFor = .some(id) }
+        return built
+    }
     private var mic: MicCapture?, system: SystemAudioCapture?
     private var micT: LiveTranscriber?, callT: LiveTranscriber?
     private var suggesting = false, suggestAgain = false, lastSuggest = Date.distantPast, wordsSinceSuggest = 0
     private var unchecked: [Line] = [], checking = false
     private var factTimer: Timer?
 
-    init() { Task { signedIn = await Brain.isSignedIn() } }
+    init() {
+        Task { signedIn = await Brain.isSignedIn() }
+        Task { _ = await loadContext() }
+    }
 
     // MARK: Session
 
@@ -110,13 +125,12 @@ final class AppState: ObservableObject {
 
     func begin(with project: Project?) {
         showPicker = false
-        selectedID = project?.id
-        UserDefaults.standard.set(project?.id.uuidString, forKey: "selected")
+        select(project?.id)
         lines = []; cards = []; facts = []; partial = [:]; unchecked = []; notice = nil
         isListening = true; startedAt = Date()
         Task {
             signedIn = await Brain.isSignedIn()
-            context = await Task.detached { project.map(ContextBuilder.build) ?? "PROJECT: none (general meeting)" }.value
+            _ = await loadContext()
             await startAudio()
         }
         factTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in Task { @MainActor in self?.factCheck() } }
@@ -198,25 +212,30 @@ final class AppState: ObservableObject {
 
     // MARK: Claude
 
-    /// Writes "what should I say" for the latest exchange (auto or manual).
+    private static let format = """
+    Reply in plain text, no headings or markdown: first 1-3 natural sentences, then up to 4 short supporting lines \
+    each starting with "- ".
+    """
+
+    /// Writes "what should I say" for the latest exchange (auto, or forced from the button).
     func suggest(force: Bool = false) {
-        if suggesting { suggestAgain = true; return }
+        if suggesting && !force { suggestAgain = true; return }
         guard force || !lines.isEmpty else { return }
         suggesting = true; lastSuggest = Date(); wordsSinceSuggest = 0
-        let prompt = """
+        let asked = lines.last(where: { Self.isQuestion($0.text) })?.text ?? lines.last?.text ?? ""
+        let transcript = transcriptText()
+        runCard(kind: "answer", trigger: asked, tools: tools, visible: force, prompt: { ctx in """
         <project_context>
-        \(context)
+        \(ctx)
         </project_context>
         <transcript>
-        \(transcriptText())
+        \(transcript)
         </transcript>
-        Look at the latest lines. If someone asked the user something, or the user is expected to respond or contribute, \
-        write what the user should say. \(force ? "The user explicitly asked for help now, so always give your best answer." : "")
-        Return JSON: {"trigger": "short paraphrase of what was asked", "say": "1-3 natural first-person sentences the user can say out loud", \
-        "points": ["up to 3 short supporting facts from the project"], "confidence": "high|medium|low"}. \
-        If nothing needs a reply, return {"say": ""}. Only open project files if the answer needs a detail missing above.
-        """
-        runCard(kind: "answer", prompt: prompt, tools: tools) { [weak self] in
+        Look at the latest lines. If someone asked the user something, or the user is expected to respond, write what the user \
+        should say out loud, in first person. Supporting lines are facts from the project. Only open project files if a needed detail is missing above.
+        \(force ? "The user asked for help now, so always give your best answer." : "If nothing needs a reply, reply exactly NONE.")
+        \(Self.format)
+        """ }) { [weak self] in
             guard let self else { return }
             self.suggesting = false
             if self.suggestAgain { self.suggestAgain = false; self.suggest() }
@@ -224,51 +243,91 @@ final class AppState: ObservableObject {
     }
 
     func catchUp() {
-        let prompt = """
+        let transcript = transcriptText(maxChars: 9000)
+        runCard(kind: "catchup", trigger: "Catch-up", tools: [], visible: true, prompt: { ctx in """
         <project_context>
-        \(String(context.prefix(6000)))
+        \(String(ctx.prefix(6000)))
         </project_context>
         <transcript>
-        \(transcriptText(maxChars: 9000))
+        \(transcript)
         </transcript>
-        The user zoned out. Catch them up on the last few minutes. Return JSON: {"trigger": "Catch-up", \
-        "say": "2-3 sentence summary of what's being discussed right now", "points": ["key facts, decisions, numbers, or anything asked of the user, max 5"], "confidence": "high"}
-        """
-        runCard(kind: "catchup", prompt: prompt, tools: [])
+        The user zoned out. In 2-3 sentences, say what's being discussed right now. Supporting lines: key facts, decisions, \
+        numbers, and anything that was asked of the user.
+        \(Self.format)
+        """ })
     }
 
     func ask(_ q: String) {
-        let q = q.trimmingCharacters(in: .whitespaces)
+        let q = q.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        let prompt = """
+        let transcript = transcriptText()
+        runCard(kind: "ask", trigger: q, tools: tools + ["WebSearch"], visible: true, prompt: { ctx in """
         <project_context>
-        \(context.isEmpty ? (selected.map(ContextBuilder.build) ?? "") : context)
+        \(ctx)
         </project_context>
         <transcript>
-        \(transcriptText())
+        \(transcript)
         </transcript>
         The user typed this question to you: \(q)
-        Answer using the project, the transcript, and the web if needed. Return JSON: {"trigger": "\(q.replacingOccurrences(of: "\"", with: "'"))", \
-        "say": "the direct answer, 1-3 sentences", "points": ["supporting details or sources, max 4"], "confidence": "high|medium|low"}
-        """
-        runCard(kind: "ask", prompt: prompt, tools: tools + ["WebSearch"])
+        Answer directly, using the project, the transcript, and the web if needed. Supporting lines: details or source URLs.
+        \(Self.format)
+        """ })
     }
 
-    private func runCard(kind: String, prompt: String, tools: [String], done: (() -> Void)? = nil) {
+    func clearCards() { withAnimation(.snappy) { cards.removeAll { !$0.pending } } }
+
+    /// Shows a card right away (when `visible`), streams the reply into it, and puts any error in the card.
+    private func runCard(kind: String, trigger: String, tools: [String], visible: Bool,
+                         prompt: @escaping (String) -> String, done: (() -> Void)? = nil) {
         thinking += 1
-        tab = .say
+        let id = UUID()
+        if visible {
+            tab = .say
+            withAnimation(.snappy) { cards.insert(Card(id: id, kind: kind, trigger: trigger, pending: true), at: 0) }
+        }
         Task {
             defer { thinking -= 1; done?() }
             do {
-                let text = try await Brain.run(prompt, cwd: selected?.folder, tools: tools)
-                struct R: Decodable { let trigger: String?; let say: String?; let points: [String]?; let confidence: String? }
-                guard let r = Brain.decode(text, as: R.self) else { cards.insert(Card(kind: kind, trigger: "", say: text, points: [], confidence: "low"), at: 0); return }
-                guard let say = r.say, !say.isEmpty else { return }
-                cards.insert(Card(kind: kind, trigger: r.trigger ?? "", say: say, points: r.points ?? [], confidence: r.confidence ?? "medium"), at: 0)
+                let text = try await Brain.stream(prompt(await loadContext()), cwd: selected?.folder, tools: tools) { [weak self] partial in
+                    self?.fill(id, kind: kind, trigger: trigger, text: partial, pending: true, visible: visible)
+                }
+                fill(id, kind: kind, trigger: trigger, text: text, pending: false, visible: visible)
             } catch {
-                report(error)
+                let msg = error.localizedDescription
+                if msg.lowercased().contains("auth") || msg.lowercased().contains("login") { signedIn = false }
+                if let i = cards.firstIndex(where: { $0.id == id }) { cards[i].pending = false; cards[i].error = msg }
+                else if visible { notice = msg }
             }
         }
+    }
+
+    private func fill(_ id: UUID, kind: String, trigger: String, text: String, pending: Bool, visible: Bool) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let i = cards.firstIndex { $0.id == id }
+        let none = t.isEmpty || (pending ? "NONE".hasPrefix(t.uppercased()) : t.uppercased() == "NONE")
+        if none {
+            guard !pending, let i else { return }
+            if visible { cards[i].say = "Nothing needs a reply right now."; cards[i].pending = false }
+            else { withAnimation(.snappy) { _ = cards.remove(at: i) } }
+            return
+        }
+        let (say, points) = Self.parse(t)
+        var c = i.map { cards[$0] } ?? Card(id: id, kind: kind, trigger: trigger)
+        c.say = say; c.points = points; c.pending = pending
+        if let i { cards[i] = c } else { withAnimation(.snappy) { cards.insert(c, at: 0) } }
+    }
+
+    /// Plain-text reply → (what to say, supporting points).
+    static func parse(_ text: String) -> (String, [String]) {
+        var say: [String] = [], points: [String] = []
+        for raw in text.split(separator: "\n") {
+            let l = raw.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "**", with: "")
+            if l.isEmpty { continue }
+            if let m = ["- ", "• ", "* "].first(where: { l.hasPrefix($0) }) { points.append(String(l.dropFirst(m.count))) }
+            else if points.isEmpty { say.append(l) }
+            else { points[points.count - 1] += " " + l }
+        }
+        return (say.joined(separator: " "), points)
     }
 
     /// Every 20s: verifies factual claims made since the last check, with live web search.
