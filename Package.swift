@@ -9,6 +9,7 @@ let package = Package(
         .target(name: "BotAvatarsKit", path: "Sources/BotAvatarsKit", exclude: ["LICENSE"],
                 swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "Petalpal", dependencies: ["BotAvatarsKit"], path: "Sources/Petalpal",
-                          swiftSettings: [.swiftLanguageMode(.v5)])
+                          swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "PetalpalTests", dependencies: ["Petalpal"], swiftSettings: [.swiftLanguageMode(.v5)]),
     ]
 )
