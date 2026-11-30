@@ -213,8 +213,8 @@ final class AppState: ObservableObject {
     // MARK: Claude
 
     private static let format = """
-    Reply in plain text, no headings or markdown: first 1-3 natural sentences, then up to 4 short supporting lines \
-    each starting with "- ".
+    Keep it SHORT, it's read mid-call: 1-2 sentences, 30 words max. Then at most 2 supporting lines under 10 words each, \
+    starting with "- ". Plain text, no headings or markdown.
     """
 
     /// Writes "what should I say" for the latest exchange (auto, or forced from the button).
@@ -251,7 +251,7 @@ final class AppState: ObservableObject {
         <transcript>
         \(transcript)
         </transcript>
-        The user zoned out. In 2-3 sentences, say what's being discussed right now. Supporting lines: key facts, decisions, \
+        The user zoned out. Say what's being discussed right now. Supporting lines: key facts, decisions, \
         numbers, and anything that was asked of the user.
         \(Self.format)
         """ })
@@ -345,7 +345,7 @@ final class AppState: ObservableObject {
         Find checkable factual claims in NEW_LINES: numbers, dates, names, technical facts, or statements about this project. \
         Ignore opinions, plans and small talk. Verify the important ones with WebSearch (or project files for project claims). \
         Return a JSON array, max 3 items: [{"claim": "...", "speaker": "CALL|MIC", "verdict": "true|false|misleading|unverified", \
-        "explanation": "one sentence", "correction": "what is actually right, or empty", "sources": ["url"]}]. Return [] if nothing is worth checking.
+        "explanation": "12 words max", "correction": "what is actually right in 10 words max, or empty", "sources": ["url"]}]. Return [] if nothing is worth checking.
         """
         Task {
             defer { checking = false }
