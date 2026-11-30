@@ -54,3 +54,22 @@ func streamsFromClaude() async throws {
     #expect(VoiceSettings.current?.language.hasPrefix("en") == true)
     #expect(!VoiceSettings.choices.isEmpty)
 }
+
+@Test func decodesKokoroWAV() throws {
+    // 44-byte header + three 16-bit samples: 0, max, min
+    var wav = Data(count: 44)
+    for v: Int16 in [0, .max, .min] { withUnsafeBytes(of: v.littleEndian) { wav.append(contentsOf: $0) } }
+    let fmt = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+    let buf = try #require(Speaker.pcm(wav, format: fmt))
+    #expect(buf.frameLength == 3)
+    let ch = try #require(buf.floatChannelData?[0])
+    #expect(ch[0] == 0 && ch[1] > 0.99 && ch[2] == -1)
+}
+
+/// Real Kokoro synthesis on this Mac. Run with PETALPAL_LIVE=1 swift test (needs scripts/setup-kokoro.sh first).
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["PETALPAL_LIVE"] != nil && Kokoro.installed))
+func synthesizesWithKokoro() async throws {
+    let wav = try await Kokoro.shared.synthesize("Hi, I'm Petal!", voice: "af_heart")
+    let buf = Speaker.pcm(wav, format: AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!)
+    #expect((buf?.frameLength ?? 0) > 12_000) // more than half a second of audio
+}
