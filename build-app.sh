@@ -24,6 +24,22 @@ cat > $APP/Contents/Info.plist <<PLIST
   <key>NSAppleEventsUsageDescription</key><string>Petalpal opens Terminal so you can sign in to Claude.</string>
 </dict></plist>
 PLIST
-codesign --force --sign - $APP
+# Sign with a stable local certificate so macOS remembers the permissions you grant across rebuilds.
+# (An ad-hoc signature changes every build, so macOS treats each build as a new app and asks again.)
+KC="$HOME/Library/Application Support/Petalpal/signing.keychain-db" KCPW=petalpal NAME="Petalpal Local Signing"
+if [[ ! -f "$KC" ]]; then
+  echo "Creating the local signing certificate (once)…"
+  mkdir -p "${KC:h}"; T=$(mktemp -d)
+  /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$NAME" \
+    -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning" \
+    -keyout $T/key.pem -out $T/cert.pem 2>/dev/null
+  /usr/bin/openssl pkcs12 -export -inkey $T/key.pem -in $T/cert.pem -passout pass:$KCPW -out $T/id.p12
+  security create-keychain -p $KCPW "$KC"
+  security import $T/id.p12 -k "$KC" -P $KCPW -T /usr/bin/codesign >/dev/null
+  security set-key-partition-list -S apple-tool:,apple: -k $KCPW "$KC" >/dev/null
+  rm -rf $T
+fi
+security unlock-keychain -p $KCPW "$KC"
+codesign --force --keychain "$KC" --sign "$NAME" $APP
 echo "Built $PWD/$APP"
 [[ "${1:-}" == "--open" ]] && open $APP || true
