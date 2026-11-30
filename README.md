@@ -23,12 +23,16 @@ You're on a call. Someone asks about a project you only half remember, and three
   <img src="docs/panel-alert.png" width="270" alt="Live fact check flagging a false claim">
   <img src="docs/panel-transcript.png" width="270" alt="Live transcript with call and mic lines">
 </p>
+<p align="center">
+  <img src="docs/panel-talk.png" width="270" alt="Talk mode: Petal answering out loud">
+</p>
 
 ## What it does
 
 | | |
 |---|---|
 | 💬 **Say this** | When someone asks you something, a short answer you can say appears, grounded in your project's docs and code. It streams in word by word. |
+| 🗣️ **Talk to it** | Press **Talk** (⌘T) and just speak. Petal answers out loud, like a conversation: no chat, no typing. It remembers what you said and knows your project. |
 | 🟢 **Live Assist** | Click the flower. It answers every question the moment it's asked, shows the newest answer large, and can read it into your headphones. |
 | ↩️ **Catch me up** | Zoned out? One click gives you a summary of the last few minutes and anything that was asked of you. |
 | ✅ **Live fact check** | Every 20 seconds, numbers, dates and claims are checked against the web and your project. The flower turns red when something's off. |
@@ -87,7 +91,8 @@ On first **Start**, macOS asks for:
 4. Read the answers, press **Catch Up** (⌘K) when you drift, **Answer** (⌘↩) to ask for help now, or type a question at the bottom.
 5. Click the flower for **Live Assist**. Turn on **Read Answers Aloud** in the `…` menu if you're wearing headphones.
 6. Press 📷 for a screenshot or ⏺ to record the meeting.
-7. Press **Stop**. The meeting folder in `~/Documents/Petalpal` holds the transcript with screenshots inline, the answers, the fact checks and the recording.
+7. No meeting? Press **Talk** and chat with Petal out loud. Press Esc or **End** to stop.
+8. Press **Stop**. The meeting folder in `~/Documents/Petalpal` holds the transcript with screenshots inline, the answers, the fact checks and the recording.
 
 Manage projects from the project name in the header or `…` → **Projects…**. Found projects have a ＋ to add them. Remove one with − or by right-clicking it. Change the folder Petalpal scans from the **Found** section's menu.
 
@@ -109,6 +114,7 @@ Recording laws differ by place. In many places, everyone on a call has to agree 
 - With laptop speakers, the mic also picks up the call, so lines can show up twice. Headphones fix it, and you need them for Read Answers Aloud too.
 - Each answer takes a few seconds because the Claude CLI starts up on every request.
 - English-first. It uses your Mac's locale when Apple supports it.
+- Talk mode doesn't listen while Petal is speaking, so you can't interrupt it mid-sentence yet. For a nicer voice, download a Premium voice in System Settings → Accessibility → Spoken Content.
 
 ## Project layout
 
@@ -119,6 +125,7 @@ Sources/Petalpal/
   AppState.swift      meeting session: transcript, answers, catch-up, fact check
   Audio.swift         mic + system audio capture, on-device transcription
   Capture.swift       screenshots and full-meeting recording (ScreenCaptureKit)
+  VoiceChat.swift     Talk mode: listen, take turns, answer out loud
   Brain.swift         runs Claude through the local Claude Code CLI
   Projects.swift      projects, context building, project auto-detect
 Sources/BotAvatarsKit/   vendored avatar library (MIT), patched for macOS
