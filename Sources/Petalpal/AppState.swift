@@ -345,7 +345,7 @@ final class AppState: ObservableObject {
         if let i { cards[i] = c } else { withAnimation(.snappy) { cards.insert(c, at: 0) } }
         if !pending && kind == "answer" && liveAssist && speakAnswers {
             speech.stopSpeaking(at: .immediate)
-            speech.speak(AVSpeechUtterance(string: say))
+            speech.speak(VoiceSettings.utterance(say))
         }
     }
 

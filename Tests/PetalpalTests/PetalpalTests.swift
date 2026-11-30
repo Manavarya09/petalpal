@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AVFoundation
 @testable import Petalpal
 
 @MainActor @Test func parsesSayAndPoints() {
@@ -49,6 +50,7 @@ func streamsFromClaude() async throws {
     #expect(VoiceChat.lastSentenceEnd(Array("No end yet"), from: 0) == nil)
 }
 
-@MainActor @Test func picksAnEnglishVoice() {
-    #expect(VoiceChat.voice?.language.hasPrefix("en") == true)
+@Test func picksAnEnglishVoice() {
+    #expect(VoiceSettings.current?.language.hasPrefix("en") == true)
+    #expect(!VoiceSettings.choices.isEmpty)
 }

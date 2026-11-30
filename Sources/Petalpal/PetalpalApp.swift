@@ -8,6 +8,11 @@ struct PetalpalApp: App {
 
     init() {
         // `Petalpal --snapshot <dir>` renders the README images, then exits.
+        // `Petalpal --voices` lists the voices this app can use, then exits.
+        if CommandLine.arguments.contains("--voices") {
+            for v in VoiceSettings.choices + VoiceSettings.fun { print(VoiceSettings.label(v), "·", v.identifier) }
+            exit(0)
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
             Snapshot.render(to: CommandLine.arguments[i + 1])
             exit(0)

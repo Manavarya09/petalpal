@@ -9,6 +9,8 @@ struct PanelView: View {
     @State private var question = ""
     @FocusState private var askFocused: Bool
     @AppStorage("avatar") private var avatar: BotAvatarType = .flower
+    @AppStorage("voiceID") private var voiceID = ""
+    @AppStorage("voicePitch") private var voicePitch = 1.25
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -133,6 +135,24 @@ struct PanelView: View {
             Menu {
                 Toggle("Live Assist", isOn: $app.liveAssist)
                 Toggle("Read Answers Aloud (Use Headphones)", isOn: $app.speakAnswers)
+                Menu("Voice") {
+                    Picker("Voice", selection: Binding(get: { voiceID.isEmpty ? (VoiceSettings.current?.identifier ?? "") : voiceID },
+                                                       set: { voiceID = $0; app.voice.preview() })) {
+                        ForEach(VoiceSettings.choices, id: \.identifier) { Text(VoiceSettings.label($0)).tag($0.identifier) }
+                        Divider()
+                        ForEach(VoiceSettings.fun, id: \.identifier) { Text(VoiceSettings.label($0)).tag($0.identifier) }
+                    }
+                    .pickerStyle(.inline)
+                    Divider()
+                    Picker("Style", selection: Binding(get: { voicePitch }, set: { voicePitch = $0; app.voice.preview() })) {
+                        ForEach(VoiceSettings.pitches, id: \.value) { Text($0.name).tag($0.value) }
+                    }
+                    .pickerStyle(.inline)
+                    Divider()
+                    Button("Download Better Voices…") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Accessibility-Settings.extension")!)
+                    }
+                }
                 Divider()
                 Button("Projects…") { openWindow.bringUp("projects") }
                 Picker("Avatar", selection: $avatar) {

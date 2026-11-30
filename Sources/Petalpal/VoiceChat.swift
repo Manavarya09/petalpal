@@ -25,17 +25,19 @@ final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private var spokenUpTo = 0, streaming = false
     nonisolated(unsafe) private var acceptingAudio = false // read on the audio thread
 
-    /// Best English voice installed (premium > enhanced > default, en-US first).
-    static let voice: AVSpeechSynthesisVoice? = AVSpeechSynthesisVoice.speechVoices()
-        .filter { $0.language.hasPrefix("en") }
-        .max { ($0.quality.rawValue, $0.language == "en-US" ? 1 : 0) < ($1.quality.rawValue, $1.language == "en-US" ? 1 : 0) }
-
     override init() {
         super.init()
         synth.delegate = self
     }
 
     func toggle() { state == .off ? start() : stop() }
+
+    /// Plays a sample after you pick a voice (only when not mid-conversation).
+    func preview() {
+        guard state == .off else { return }
+        synth.stopSpeaking(at: .immediate)
+        synth.speak(VoiceSettings.utterance("Hi, I'm Petal!"))
+    }
 
     func start() {
         guard state == .off else { return }
@@ -159,10 +161,7 @@ final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     private func enqueue(_ s: String) {
-        let u = AVSpeechUtterance(string: s)
-        u.voice = Self.voice
-        u.rate = 0.52
-        u.pitchMultiplier = 1.08
+        let u = VoiceSettings.utterance(s)
         acceptingAudio = false
         state = .speaking
         synth.speak(u)
@@ -183,5 +182,51 @@ final class VoiceChat: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             guard state == .speaking, !synth.isSpeaking, !streaming else { return }
             backToListening()
         }
+    }
+}
+
+/// Which voice Petal speaks with: Premium/Enhanced voices first, a "cute" pitch, and Apple's fun voices.
+/// (Siri voices aren't available to apps outside Apple's own.)
+enum VoiceSettings {
+    static let funIDs = ["Princess", "Junior", "Bubbles", "Boing", "Kathy"].map { "com.apple.speech.synthesis.voice.\($0)" }
+    static let pitches: [(name: String, value: Double)] = [("Normal", 1.0), ("Cute", 1.25), ("Extra Cute", 1.45)]
+
+    private static var english: [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en") }
+    }
+    /// Premium / enhanced voices, best first.
+    static var natural: [AVSpeechSynthesisVoice] {
+        english.filter { $0.quality.rawValue >= AVSpeechSynthesisVoiceQuality.enhanced.rawValue }
+            .sorted { ($0.quality.rawValue, $0.language == "en-US" ? 1 : 0) > ($1.quality.rawValue, $1.language == "en-US" ? 1 : 0) }
+    }
+    static var fun: [AVSpeechSynthesisVoice] { funIDs.compactMap(AVSpeechSynthesisVoice.init(identifier:)) }
+    /// Used until you download a better voice.
+    static var basic: AVSpeechSynthesisVoice? {
+        english.first { $0.name == "Samantha" && $0.language == "en-US" } ?? english.first { $0.language == "en-US" } ?? english.first
+    }
+    /// What the Voice menu offers first.
+    static var choices: [AVSpeechSynthesisVoice] { natural.isEmpty ? [basic].compactMap { $0 } : natural }
+
+    /// "Siri · Riya (India)", "Simone (US)", "Superstar"
+    static func label(_ v: AVSpeechSynthesisVoice) -> String {
+        let region = Locale.current.localizedString(forRegionCode: String(v.language.suffix(2))) ?? v.language
+        let id = v.identifier
+        let tier = v.quality == .premium ? " · Premium" : v.quality == .enhanced ? " · Enhanced" : ""
+        return funIDs.contains(id) ? v.name : "\(v.name) (\(region))\(tier)"
+    }
+
+    static var current: AVSpeechSynthesisVoice? {
+        UserDefaults.standard.string(forKey: "voiceID").flatMap(AVSpeechSynthesisVoice.init(identifier:)) ?? natural.first ?? basic
+    }
+    static var pitch: Double {
+        UserDefaults.standard.object(forKey: "voicePitch") as? Double ?? 1.25 // cute by default
+    }
+
+    static func utterance(_ text: String) -> AVSpeechUtterance {
+        let u = AVSpeechUtterance(string: text)
+        u.voice = current
+        u.rate = 0.52
+        u.pitchMultiplier = Float(pitch)
+        return u
     }
 }
