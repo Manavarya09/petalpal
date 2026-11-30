@@ -28,12 +28,15 @@ You're on a call. Someone asks about a project you only half remember, and three
 
 | | |
 |---|---|
-| 💬 **Say this** | When someone asks you something, a ready-to-say answer appears, grounded in your project's docs and code. |
+| 💬 **Say this** | When someone asks you something, a short answer you can say appears, grounded in your project's docs and code. It streams in word by word. |
+| 🟢 **Live Assist** | Click the flower. It answers every question the moment it's asked, shows the newest answer large, and can read it into your headphones. |
 | ↩️ **Catch me up** | Zoned out? One click gives you a summary of the last few minutes and anything that was asked of you. |
 | ✅ **Live fact check** | Every 20 seconds, numbers, dates and claims are checked against the web and your project. The flower turns red when something's off. |
-| 📝 **Never forget a meeting** | Every transcript is saved as Markdown in `~/Documents/Petalpal` when you stop. |
+| 📷 **Screenshots** | One click (⇧⌘S) captures the meeting screen, without Petalpal's own panel, and pins it into the transcript at that moment. |
+| 🎥 **Record the meeting** | Records the whole screen with call audio and your mic in one `.mov`. |
+| 📝 **Never forget a meeting** | Every meeting gets its own folder in `~/Documents/Petalpal` with `transcript.md`, `screenshots/` and `recording.mov`. |
 | 📂 **Knows your projects** | Auto-detects git repos and projects on your Mac. Pick one when the call starts and add your own notes. |
-| 📞 **Any call, any device** | Hears Zoom, Meet or Teams on the Mac through system audio, *and* a call on your phone through the mic. |
+| 📞 **Any call, any device** | Hears any app on the Mac (Google Meet in the browser, Zoom, Teams, Slack, FaceTime) through system audio, *and* a call on your phone through the mic. Both sides are transcribed. |
 | 🌸 **A little friend** | An animated 3D flower that works while it thinks, turns red on bad facts, and reacts when you poke it. 17 other bots are in the menu if you'd rather. |
 
 ## How it works
@@ -81,8 +84,10 @@ On first **Start**, macOS asks for:
 1. Click the flower in the menu bar → **Start**.
 2. Pick the project the call is about. Petalpal lists the projects it found on your Mac, or choose **General meeting**.
 3. Keep the panel open, or click **Keep on Top** in the `…` menu to float it over your call.
-4. Read the answers, press **Catch Me Up** when you drift, or type a question at the bottom.
-5. Press **Stop**. The transcript, answers and fact checks are saved to `~/Documents/Petalpal`.
+4. Read the answers, press **Catch Up** (⌘K) when you drift, **Answer** (⌘↩) to ask for help now, or type a question at the bottom.
+5. Click the flower for **Live Assist**. Turn on **Read Answers Aloud** in the `…` menu if you're wearing headphones.
+6. Press 📷 for a screenshot or ⏺ to record the meeting.
+7. Press **Stop**. The meeting folder in `~/Documents/Petalpal` holds the transcript with screenshots inline, the answers, the fact checks and the recording.
 
 Manage projects from the project name in the header or `…` → **Projects…**. Found projects have a ＋ to add them. Remove one with − or by right-clicking it. Change the folder Petalpal scans from the **Found** section's menu.
 
@@ -92,7 +97,8 @@ Manage projects from the project name in the header or `…` → **Projects…**
 |---|---|
 | All audio | Transcript text |
 | Speech recognition | Your project notes, file tree, README and docs |
-| Saved transcripts | Files Claude chooses to read from the project folder |
+| Screenshots and recordings | Files Claude chooses to read from the project folder |
+| Saved transcripts | |
 
 Recording laws differ by place. In many places, everyone on a call has to agree to being recorded or transcribed, so tell people you're using it.
 
@@ -100,7 +106,7 @@ Recording laws differ by place. In many places, everyone on a call has to agree 
 
 **v0.1, early.** It builds and the UI works. Known rough edges:
 
-- With laptop speakers, the mic also picks up the call, so lines can show up twice. Headphones fix it.
+- With laptop speakers, the mic also picks up the call, so lines can show up twice. Headphones fix it, and you need them for Read Answers Aloud too.
 - Each answer takes a few seconds because the Claude CLI starts up on every request.
 - English-first. It uses your Mac's locale when Apple supports it.
 
@@ -112,12 +118,14 @@ Sources/Petalpal/
   Views.swift         panel, lists, project picker and editor
   AppState.swift      meeting session: transcript, answers, catch-up, fact check
   Audio.swift         mic + system audio capture, on-device transcription
+  Capture.swift       screenshots and full-meeting recording (ScreenCaptureKit)
   Brain.swift         runs Claude through the local Claude Code CLI
   Projects.swift      projects, context building, project auto-detect
 Sources/BotAvatarsKit/   vendored avatar library (MIT), patched for macOS
 ```
 
 Regenerate the screenshots with `swift build && .build/debug/Petalpal --snapshot docs`. They use demo data only.
+Run the tests with `swift test`, or `PETALPAL_LIVE=1 swift test` to include a real streamed reply from Claude.
 
 ## Credits
 
