@@ -5,10 +5,10 @@ enum Mood: Equatable { case idle, listening, thinking, alert }
 
 @MainActor
 final class AppState: ObservableObject {
-    enum Source: String { case call = "CALL", mic = "MIC" }
+    enum Source: String { case call = "CALL", mic = "MIC", screenshot = "SHOT" }
     enum Tab: String, CaseIterable { case say = "Say this", facts = "Fact check", transcript = "Transcript" }
 
-    struct Line: Identifiable { let id = UUID(); let source: Source; let text: String; let time = Date() }
+    struct Line: Identifiable { let id = UUID(); let source: Source; let text: String; var image: URL? = nil; let time = Date() }
     struct Card: Identifiable {
         var id = UUID(); var kind: String; var trigger: String
         var say = ""; var points: [String] = []; var pending = false; var error: String?
@@ -89,6 +89,16 @@ final class AppState: ObservableObject {
     @Published var notice: String?
     @Published var signedIn = true
     @Published var callAudioOn = false
+    @Published var recording = false
+    /// Live Assist: answers every question as soon as it's asked, newest answer shown large, optionally read aloud.
+    @Published var liveAssist = false { didSet { if liveAssist && oldValue == false && !lines.isEmpty { suggest() } } }
+    @Published var speakAnswers = UserDefaults.standard.bool(forKey: "speakAnswers") {
+        didSet { UserDefaults.standard.set(speakAnswers, forKey: "speakAnswers"); if !speakAnswers { speech.stopSpeaking(at: .immediate) } }
+    }
+    private let speech = AVSpeechSynthesizer()
+    /// This meeting's folder in ~/Documents/Petalpal: transcript.md, screenshots/, recording.mov
+    @Published var meetingDir: URL?
+    private var recorder: MeetingRecorder?
 
     var mood: Mood {
         if alert { return .alert }
@@ -128,6 +138,10 @@ final class AppState: ObservableObject {
         select(project?.id)
         lines = []; cards = []; facts = []; partial = [:]; unchecked = []; notice = nil
         isListening = true; startedAt = Date()
+        let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd HH.mm"
+        let name = "\(df.string(from: startedAt!)) \(project?.name ?? "Meeting")".replacingOccurrences(of: "/", with: "-")
+        meetingDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Petalpal").appendingPathComponent(name)
         Task {
             signedIn = await Brain.isSignedIn()
             _ = await loadContext()
@@ -174,6 +188,7 @@ final class AppState: ObservableObject {
 
     func stop() async {
         factTimer?.invalidate()
+        if recording { await toggleRecording() }
         mic?.stop(); await system?.stop()
         await micT?.stop(); await callT?.stop()
         mic = nil; system = nil; micT = nil; callT = nil
@@ -192,7 +207,9 @@ final class AppState: ObservableObject {
         let line = Line(source: src, text: t)
         lines.append(line); unchecked.append(line)
         wordsSinceSuggest += t.split(separator: " ").count
-        if Self.isQuestion(t) || (wordsSinceSuggest > 70 && Date().timeIntervalSince(lastSuggest) > 40) { suggest() }
+        let since = Date().timeIntervalSince(lastSuggest)
+        let busyTalk = liveAssist ? (wordsSinceSuggest > 25 && since > 12) : (wordsSinceSuggest > 70 && since > 40)
+        if Self.isQuestion(t) || busyTalk { suggest() }
     }
 
     static func isQuestion(_ s: String) -> Bool {
@@ -203,7 +220,7 @@ final class AppState: ObservableObject {
     }
 
     func transcriptText(maxChars: Int = 4000) -> String {
-        let all = lines.map { "[\($0.source.rawValue)] \($0.text)" }.joined(separator: "\n")
+        let all = lines.map { $0.source == .screenshot ? "[user took a screenshot]" : "[\($0.source.rawValue)] \($0.text)" }.joined(separator: "\n")
         let live = partial.map { "[\($0.key.rawValue), still speaking] \($0.value)" }.joined(separator: "\n")
         return String((all + "\n" + live).suffix(maxChars))
     }
@@ -223,7 +240,7 @@ final class AppState: ObservableObject {
         guard force || !lines.isEmpty else { return }
         suggesting = true; lastSuggest = Date(); wordsSinceSuggest = 0
         let asked = lines.last(where: { Self.isQuestion($0.text) })?.text ?? lines.last?.text ?? ""
-        let transcript = transcriptText()
+        let transcript = transcriptText(), liveAssist = self.liveAssist
         runCard(kind: "answer", trigger: asked, tools: tools, visible: force, prompt: { ctx in """
         <project_context>
         \(ctx)
@@ -233,7 +250,9 @@ final class AppState: ObservableObject {
         </transcript>
         Look at the latest lines. If someone asked the user something, or the user is expected to respond, write what the user \
         should say out loud, in first person. Supporting lines are facts from the project. Only open project files if a needed detail is missing above.
-        \(force ? "The user asked for help now, so always give your best answer." : "If nothing needs a reply, reply exactly NONE.")
+        \(force ? "The user asked for help now, so always give your best answer."
+            : liveAssist ? "Live Assist is on: if there's no question, suggest one useful thing the user could add. Only for small talk, reply exactly NONE."
+            : "If nothing needs a reply, reply exactly NONE.")
         \(Self.format)
         """ }) { [weak self] in
             guard let self else { return }
@@ -315,6 +334,10 @@ final class AppState: ObservableObject {
         var c = i.map { cards[$0] } ?? Card(id: id, kind: kind, trigger: trigger)
         c.say = say; c.points = points; c.pending = pending
         if let i { cards[i] = c } else { withAnimation(.snappy) { cards.insert(c, at: 0) } }
+        if !pending && kind == "answer" && liveAssist && speakAnswers {
+            speech.stopSpeaking(at: .immediate)
+            speech.speak(AVSpeechUtterance(string: say))
+        }
     }
 
     /// Plain-text reply → (what to say, supporting points).
@@ -388,18 +411,59 @@ final class AppState: ObservableObject {
 
     // MARK: Retention: every meeting is saved as markdown
 
+    func takeScreenshot() {
+        guard let dir = meetingDir else { return }
+        let tf = DateFormatter(); tf.dateFormat = "HH.mm.ss"
+        let url = dir.appendingPathComponent("screenshots/\(tf.string(from: Date())).png")
+        Task {
+            do {
+                try await ScreenGrab.screenshot(to: url)
+                NSSound(named: "Pop")?.play()
+                withAnimation(.snappy) { lines.append(Line(source: .screenshot, text: "Screenshot", image: url)) }
+            } catch {
+                notice = "Screenshot failed: \(error.localizedDescription). Allow Petalpal in System Settings → Privacy → Screen & System Audio Recording."
+            }
+        }
+    }
+
+    func toggleRecording() async {
+        if let r = recorder {
+            await r.stop()
+            recorder = nil; recording = false
+            notice = "Recording saved in your meeting folder."
+            return
+        }
+        guard let dir = meetingDir else { return }
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let r = MeetingRecorder()
+            r.onFail = { [weak self] msg in Task { @MainActor in self?.recorder = nil; self?.recording = false; self?.notice = "Recording stopped: \(msg)" } }
+            try await r.start(to: dir.appendingPathComponent("recording.mov"))
+            recorder = r; recording = true
+        } catch {
+            notice = "Couldn't record: \(error.localizedDescription). Allow Petalpal in System Settings → Privacy → Screen & System Audio Recording."
+        }
+    }
+
+    func openMeetingFolder() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Petalpal")
+        NSWorkspace.shared.open(meetingDir.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } ?? docs)
+    }
+
     private func saveTranscript() {
-        guard !lines.isEmpty else { return }
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Petalpal")
+        guard !lines.isEmpty, let dir = meetingDir else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd HH.mm"
         let tf = DateFormatter(); tf.dateFormat = "HH:mm:ss"
-        let name = "\(df.string(from: startedAt ?? Date())) \(selected?.name ?? "Meeting").md"
-        var md = "# \(selected?.name ?? "Meeting") — \(df.string(from: startedAt ?? Date()))\n\n"
-        if !cards.isEmpty { md += "## Suggestions\n" + cards.reversed().map { "- **\($0.trigger)**: \($0.say)" }.joined(separator: "\n") + "\n\n" }
+        var md = "# \(dir.lastPathComponent)\n\n"
+        if FileManager.default.fileExists(atPath: dir.appendingPathComponent("recording.mov").path) { md += "🎥 [Recording](recording.mov)\n\n" }
+        if !cards.isEmpty { md += "## Answers\n" + cards.reversed().filter { !$0.say.isEmpty }.map { "- **\($0.trigger)**: \($0.say)" }.joined(separator: "\n") + "\n\n" }
         if !facts.isEmpty { md += "## Fact checks\n" + facts.map { "- [\($0.verdict)] \($0.claim) — \($0.explanation)" }.joined(separator: "\n") + "\n\n" }
-        md += "## Transcript\n" + lines.map { "`\(tf.string(from: $0.time))` **\($0.source.rawValue)**: \($0.text)" }.joined(separator: "\n\n") + "\n"
-        try? md.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
-        notice = "Saved transcript to Documents/Petalpal/\(name)"
+        md += "## Transcript\n" + lines.map { l in
+            let t = "`\(tf.string(from: l.time))`"
+            if let img = l.image { return "\(t) 📷\n\n![Screenshot](screenshots/\(img.lastPathComponent))" }
+            return "\(t) **\(l.source.rawValue)**: \(l.text)"
+        }.joined(separator: "\n\n") + "\n"
+        try? md.write(to: dir.appendingPathComponent("transcript.md"), atomically: true, encoding: .utf8)
+        notice = "Saved to Documents/Petalpal/\(dir.lastPathComponent)"
     }
 }
