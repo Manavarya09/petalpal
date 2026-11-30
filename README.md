@@ -92,6 +92,8 @@ On first **Start**, macOS asks for:
 2. **Screen & System Audio Recording**: to hear the call playing on your Mac. Turn it on in System Settings → Privacy & Security, then reopen Petalpal.
 3. A one-time download of Apple's speech model (about a minute).
 
+You only grant these once. `build-app.sh` signs the app with a private certificate it makes on your Mac (kept in `~/Library/Application Support/Petalpal`), so macOS remembers your answers when you rebuild.
+
 ## Using it
 
 1. Click the flower in the menu bar → **Start**.
