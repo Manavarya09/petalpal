@@ -41,3 +41,14 @@ func streamsFromClaude() async throws {
     #expect(text.lowercased().contains("hello petal"))
     #expect(chunks > 0)
 }
+
+@Test func findsSentenceEndsForSpeaking() {
+    let t = Array("Sure thing! The build is green. Next we")
+    #expect(VoiceChat.lastSentenceEnd(t, from: 0) == 30)       // "...green." is the last finished sentence
+    #expect(VoiceChat.lastSentenceEnd(t, from: 31) == nil)     // "Next we" isn't finished yet
+    #expect(VoiceChat.lastSentenceEnd(Array("No end yet"), from: 0) == nil)
+}
+
+@MainActor @Test func picksAnEnglishVoice() {
+    #expect(VoiceChat.voice?.language.hasPrefix("en") == true)
+}
