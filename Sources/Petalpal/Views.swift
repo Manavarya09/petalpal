@@ -7,6 +7,7 @@ struct PanelView: View {
     @Environment(\.openWindow) private var openWindow
     var floating = false
     @State private var question = ""
+    @FocusState private var askFocused: Bool
     @AppStorage("avatar") private var avatar: BotAvatarType = .flower
 
     var body: some View {
@@ -27,12 +28,16 @@ struct PanelView: View {
                        actionTitle: "Sign In", action: app.signIn)
             }
             Group {
-                if app.showPicker { ProjectChooser() } else { content }
+                if app.showPicker { ProjectChooser().transition(.opacity) } else { content }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.snappy, value: app.showPicker)
+            .animation(.snappy, value: app.tab)
+            .animation(.snappy, value: app.cards.map(\.id))
             HStack(spacing: 6) {
-                TextField("Ask about this project…", text: $question)
+                TextField("Ask anything about this project…", text: $question)
                     .textFieldStyle(.roundedBorder)
+                    .focused($askFocused)
                     .onSubmit(send)
                 Button(action: send) { Image(systemName: "arrow.up") }
                     .buttonStyle(.borderedProminent)
@@ -41,7 +46,8 @@ struct PanelView: View {
         }
         .padding(12)
         .frame(width: 360, height: 540)
-        .onAppear { Task { await app.refreshSignIn() } }
+        .defaultFocus($askFocused, true)
+        .onAppear { askFocused = true; Task { await app.refreshSignIn() } }
     }
 
     private func send() { app.ask(question); question = "" }
@@ -89,8 +95,12 @@ struct PanelView: View {
     private var actions: some View {
         HStack(spacing: 6) {
             Button("Catch Me Up", systemImage: "arrow.counterclockwise", action: app.catchUp)
+                .keyboardShortcut("k", modifiers: .command)
+                .help("Summarize the last few minutes (⌘K)")
                 .disabled(app.lines.isEmpty)
             Button("Suggest Answer", systemImage: "text.bubble") { app.suggest(force: true) }
+                .keyboardShortcut(.return, modifiers: .command)
+                .help("What should I say right now? (⌘↩)")
                 .disabled(app.lines.isEmpty)
             Spacer()
             Menu {
@@ -102,8 +112,9 @@ struct PanelView: View {
                 Button("Open Saved Transcripts") {
                     NSWorkspace.shared.open(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Petalpal"))
                 }
+                Button("Clear Answers", action: app.clearCards).disabled(app.cards.isEmpty)
                 Divider()
-                Button("Quit Petalpal") { NSApp.terminate(nil) }
+                Button("Quit Petalpal") { NSApp.terminate(nil) }.keyboardShortcut("q")
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -203,13 +214,16 @@ struct AnswersList: View {
     @EnvironmentObject var app: AppState
     var body: some View {
         if app.cards.isEmpty {
-            ContentUnavailableView("No answers yet", systemImage: "text.bubble",
-                                   description: Text(app.isListening ? "When someone asks you something, a suggested reply appears here." : "Press Start and pick the project for this call."))
+            ContentUnavailableView("Ask me anything", systemImage: "text.bubble",
+                                   description: Text(app.isListening ? "When someone asks you something, a reply you can say appears here." : "Type a question below, or press Start when your call begins."))
+                .transition(.opacity)
         } else {
             ScrollView {
-                LazyVStack(spacing: 8) { ForEach(app.cards) { AnswerRow(card: $0) } }
+                LazyVStack(spacing: 8) {
+                    ForEach(app.cards) { AnswerRow(card: $0).transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity)) }
+                }
             }
-            .animation(.default, value: app.cards.count)
+            .scrollIndicators(.hidden)
         }
     }
 }
@@ -220,7 +234,7 @@ struct AnswerRow: View {
     private var title: (String, String) {
         switch card.kind {
         case "catchup": return ("Catch-up", "arrow.counterclockwise")
-        case "ask": return ("Answer", "questionmark.bubble")
+        case "ask": return ("You asked", "questionmark.bubble")
         default: return ("Say this", "quote.bubble")
         }
     }
@@ -228,32 +242,58 @@ struct AnswerRow: View {
         Row {
             HStack(spacing: 4) {
                 Label(title.0, systemImage: title.1).font(.caption.weight(.semibold))
-                if !card.trigger.isEmpty && card.kind != "catchup" {
+                if card.kind == "answer" && !card.trigger.isEmpty {
                     Text("· \(card.trigger)").font(.caption).lineLimit(1)
                 }
                 Spacer()
-                Text(card.time, style: .time).font(.caption2)
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(card.say, forType: .string)
-                    copied = true
-                } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
-                    .buttonStyle(.borderless)
-                    .help("Copy")
+                if !card.pending && card.error == nil && !card.say.isEmpty {
+                    Text(card.time, style: .time).font(.caption2)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(([card.say] + card.points.map { "- " + $0 }).joined(separator: "\n"), forType: .string)
+                        withAnimation(.snappy) { copied = true }
+                    } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").contentTransition(.symbolEffect(.replace)) }
+                        .buttonStyle(.borderless)
+                        .help("Copy")
+                }
             }
             .foregroundStyle(.secondary)
-            Text(card.say).textSelection(.enabled)
-            ForEach(card.points, id: \.self) { p in
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text("•")
-                    Text(p).textSelection(.enabled)
+            if card.kind == "ask" {
+                Text(card.trigger).font(.callout.weight(.semibold)).textSelection(.enabled)
+            }
+            if let e = card.error {
+                Label(e, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange)
+            } else if card.say.isEmpty {
+                ThinkingLine(since: card.time)
+            } else {
+                Text(card.say).textSelection(.enabled)
+                ForEach(Array(card.points.enumerated()), id: \.offset) { _, p in
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text("•")
+                        Text(p).textSelection(.enabled)
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                 }
-                .font(.callout)
-                .foregroundStyle(.secondary)
             }
-            if card.confidence == "low" {
-                Label("Low confidence, double-check", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if card.pending && !card.say.isEmpty { ProgressView().controlSize(.mini).padding(8) }
+        }
+    }
+}
+
+/// "Thinking… 4s" while Claude starts up and reads the project.
+struct ThinkingLine: View {
+    let since: Date
+    var body: some View {
+        TimelineView(.periodic(from: since, by: 1)) { ctx in
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Thinking… \(max(0, Int(ctx.date.timeIntervalSince(since))))s").monospacedDigit()
             }
+            .font(.callout)
+            .foregroundStyle(.secondary)
         }
     }
 }
