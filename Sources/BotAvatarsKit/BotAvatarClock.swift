@@ -1,6 +1,9 @@
 import Foundation
 import QuartzCore
 import Observation
+#if os(macOS)
+import AppKit
+#endif
 
 /// One frame loop for every avatar on screen (the web's ticker): a
 /// CADisplayLink that advances each subscribed avatar's rig and then bumps
@@ -40,7 +43,12 @@ public final class BotAvatarClock {
         if link != nil { return }
         let proxy = LinkProxy { [weak self] link in self?.step(link) }
         self.proxy = proxy
+        #if os(macOS)
+        // Petalpal patch: macOS gets its display link from the screen (macOS 14+)
+        let l = (NSScreen.main ?? NSScreen.screens[0]).displayLink(target: proxy, selector: #selector(LinkProxy.fire(_:)))
+        #else
         let l = CADisplayLink(target: proxy, selector: #selector(LinkProxy.fire(_:)))
+        #endif
         l.add(to: .main, forMode: .common)
         link = l
         last = 0

@@ -31,6 +31,11 @@ public struct BotColor: Hashable, Sendable {
 
     /// From a SwiftUI colour, resolved in sRGB.
     public init(_ color: Color) {
+        #if os(macOS)
+        // Petalpal patch: NSColor.getRed returns Void, so convert to sRGB first
+        let ns = NSColor(color).usingColorSpace(.sRGB) ?? .gray
+        self.init(r: Double(ns.redComponent) * 255, g: Double(ns.greenComponent) * 255, b: Double(ns.blueComponent) * 255)
+        #else
         let ui = UIColor(color)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         if ui.getRed(&r, green: &g, blue: &b, alpha: &a) {
@@ -38,6 +43,7 @@ public struct BotColor: Hashable, Sendable {
         } else {
             self.init(r: 128, g: 128, b: 128)
         }
+        #endif
     }
 
     /// The colour as SwiftUI sees it.
