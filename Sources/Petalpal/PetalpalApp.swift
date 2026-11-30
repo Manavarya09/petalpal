@@ -76,11 +76,12 @@ enum Snapshot {
         ]
         state.partial = [.mic: "I think we can do it by"]
         state.cards = [
+            .init(kind: "ask", trigger: "What's blocking the PDF export?", pending: true),
             .init(kind: "answer", trigger: "When can the PDF export go live?",
                   say: "PDF export is next. The renderer is done, so realistically Thursday, after the totals rounding fix lands.",
-                  points: ["Renderer merged in #412", "Rounding bug tracked in #419", "CSV export shipped Nov 21"], confidence: "high"),
+                  points: ["Renderer merged in #412", "Rounding bug tracked in #419", "CSV export shipped Nov 21"]),
             .init(kind: "catchup", trigger: "Catch-up", say: "You're reviewing invoice exports. CSV is done; they're asking about PDF timing and Stripe fees.",
-                  points: ["Asked of you: a PDF go-live date"], confidence: "high"),
+                  points: ["Asked of you: a PDF go-live date"]),
         ]
         state.facts = [
             .init(claim: "Python 3.8 is still getting security fixes", speaker: "MIC", verdict: "false",
